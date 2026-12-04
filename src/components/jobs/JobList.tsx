@@ -59,7 +59,7 @@ export default function JobList() {
   const [selectedJob, setSelectedJob] = useState<Job | null>(null);
 
   // Filter States
-  const [days, setDays] = useState<number>(15);
+  const [days, setDays] = useState<number | "all">(15);
   const [minMatch, setMinMatch] = useState<number | undefined>(undefined);
 
   // Profile Context (optional fallback for un-wrapped unit tests)
@@ -132,9 +132,10 @@ export default function JobList() {
 
           <div className="flex flex-col gap-1">
             <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-bold">
-              Published Within
+              Listing age
             </span>
             <Select
+              aria-label="Listing age"
               value={days}
               onChange={setDays}
               popupClassName="bg-zinc-950 border-zinc-800 text-white"
@@ -143,8 +144,8 @@ export default function JobList() {
                 { value: 7, label: "Last 7 days" },
                 { value: 15, label: "Last 15 days" },
                 { value: 30, label: "Last 30 days" },
-                { value: 90, label: "Last 90 days" },
-                { value: 365, label: "Last Year" },
+                { value: 45, label: "Last 45 days" },
+                { value: "all", label: "Any time" },
               ]}
             />
           </div>

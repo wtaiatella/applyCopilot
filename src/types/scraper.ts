@@ -54,7 +54,9 @@ export interface JobListingDTO {
 export interface SystemConfigDTO {
   globalScrapeInterval: number;
   maxConcurrency: number;
+  classifierConcurrency: number;
   rateLimitDelay: number;
   maxExtractionRetries: number;
   userAgent: string;
+  jobRetentionDays: number;
 }

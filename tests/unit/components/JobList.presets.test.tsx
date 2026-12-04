@@ -3,7 +3,7 @@
  */
 import "@testing-library/jest-dom";
 import React from "react";
-import { render, screen, waitFor, fireEvent } from "@testing-library/react";
+import { render, screen, waitFor, fireEvent, act } from "@testing-library/react";
 import JobList from "@/components/jobs/JobList";
 
 jest.mock("next/navigation", () => ({
@@ -75,6 +75,35 @@ describe("JobList listing-age presets (APC-53)", () => {
     fireEvent.click(screen.getByText("Update Job List"));
     await waitFor(() =>
       expect(jobUrls().some((u) => u.includes("days=all&"))).toBe(true),
+    );
+  });
+
+  it("shows the listing-age help tooltip on focus of an accessible icon", async () => {
+    render(<JobList />);
+    await waitFor(() => expect(jobUrls().length).toBeGreaterThan(0));
+    const help = screen.getByLabelText("About listing age");
+    expect(help).toHaveAttribute("tabindex", "0");
+    fireEvent.mouseEnter(help);
+    expect(
+      await screen.findByText(
+        "Uses the publication date. Listings without one use the date they were collected.",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("shows the help tooltip on keyboard focus and hides it on blur", async () => {
+    render(<JobList />);
+    await waitFor(() => expect(jobUrls().length).toBeGreaterThan(0));
+    const text =
+      "Uses the publication date. Listings without one use the date they were collected.";
+    const help = screen.getByRole("button", { name: "About listing age" });
+    act(() => help.focus());
+    expect(await screen.findByText(text)).toBeInTheDocument();
+    act(() => help.blur());
+    await waitFor(() =>
+      expect(
+        document.querySelector(".ant-tooltip:not(.ant-tooltip-hidden)"),
+      ).toBeNull(),
     );
   });
 });

@@ -1,8 +1,22 @@
 "use client";
 
 import React, { useState, useEffect, useRef } from "react";
-import { Select, Button, Space, Typography, Spin, Alert, Empty } from "antd";
-import { RefreshCw, SlidersHorizontal, Sparkles } from "lucide-react";
+import {
+  Select,
+  Button,
+  Space,
+  Typography,
+  Spin,
+  Alert,
+  Empty,
+  Tooltip,
+} from "antd";
+import {
+  CircleHelp,
+  RefreshCw,
+  SlidersHorizontal,
+  Sparkles,
+} from "lucide-react";
 import JobCard from "./JobCard";
 import JobDetailsPanel from "./JobDetailsPanel";
 import { useProfileContext } from "@/contexts/ProfileContext";
@@ -131,9 +145,24 @@ export default function JobList() {
           </span>
 
           <div className="flex flex-col gap-1">
-            <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-bold">
-              Listing age
-            </span>
+            <div className="flex items-center gap-1">
+              <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-bold">
+                Listing age
+              </span>
+              <Tooltip
+                trigger={["hover", "focus"]}
+                title="Uses the publication date. Listings without one use the date they were collected."
+              >
+                <span
+                  tabIndex={0}
+                  role="button"
+                  aria-label="About listing age"
+                  className="inline-flex text-zinc-500 hover:text-zinc-300 focus:text-zinc-300 cursor-help"
+                >
+                  <CircleHelp size={12} />
+                </span>
+              </Tooltip>
+            </div>
             <Select
               aria-label="Listing age"
               value={days}

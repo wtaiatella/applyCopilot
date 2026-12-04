@@ -162,17 +162,16 @@ describe("Vector Similarity Search Integration Tests (Stage 1, 768d, FR-12)", ()
     // Should return Job 1 and Job 2, but NOT Job 3 (PENDING) and NOT Job 4 (too old)
     expect(results).toHaveLength(2);
 
-    // Order should be highest similarity first: Job 1 then Job 2
-    expect(results[0].title).toBe("Highly Similar Job");
-    expect(results[1].title).toBe("Less Similar Job");
+    // Pool selection is by effective date (not similarity) — both rows are in the pool and each
+    // carries its own Stage-1 similarity, which Stage 2 uses to rank. Look rows up by title.
+    const high = results.find((r) => r.title === "Highly Similar Job");
+    const low = results.find((r) => r.title === "Less Similar Job");
 
     // Similarity is aliased "mustHaveSimilarity" (Stage-1 SQL score), not "matchScore" (which is
     // Stage 2's composite, computed downstream by jobs/route.ts) — spectech.md Technical Decisions.
-    expect(results[0].mustHaveSimilarity).toBeDefined();
-    expect(results[1].mustHaveSimilarity).toBeDefined();
-    expect(results[0].mustHaveSimilarity).toBeGreaterThan(
-      results[1].mustHaveSimilarity!,
-    );
+    expect(high?.mustHaveSimilarity).toBeDefined();
+    expect(low?.mustHaveSimilarity).toBeDefined();
+    expect(high!.mustHaveSimilarity!).toBeGreaterThan(low!.mustHaveSimilarity!);
   });
 
   it("selects jobFacts alongside each candidate so Stage 2 needs no second DB round-trip", async () => {
@@ -243,7 +242,12 @@ describe("Vector Similarity Search Integration Tests (Stage 1, 768d, FR-12)", ()
     const results = onlyOurJobs(
       await getJobsWithSimilarity(queryEmbedding, 40),
     );
-    // Our 3 completed/in-range fixture jobs are well within a 300-row default pool.
-    expect(results).toHaveLength(3);
+    // The pool is the newest 300 by effective date; the two just-posted fixtures are always in
+    // it (the 30-day-old fixture may be displaced by real listings in the shared dev DB).
+    expect(results.map((r) => r.title)).toEqual(
+      expect.arrayContaining(["Highly Similar Job", "Less Similar Job"]),
+    );
+    const all = await getJobsWithSimilarity(queryEmbedding, 40);
+    expect(all.length).toBeLessThanOrEqual(300);
   });
 });

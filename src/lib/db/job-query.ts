@@ -21,15 +21,17 @@ export interface JobSimilarityResult {
 
 /**
  * Stage 1 (pgvector prefilter) of the two-stage ranking pipeline (spectech.md Architecture):
- * retrieves the top `poolSize` job listings ordered by cosine similarity between the user's
- * profile embedding and each job's `mustHave`-only embedding, including each job's `jobFacts`
+ * retrieves the candidate pool: the NEWEST `poolSize` listings by effective date
+ * (`COALESCE("postedAt","createdAt") DESC, id ASC`) inside the requested window — NOT the most
+ * similar ones. Each row carries the cosine similarity between the user's profile embedding and
+ * the job's `mustHave`-only embedding (`mustHaveSimilarity`), including each job's `jobFacts`
  * JSON so Stage 2 (`matchScorer.computeMatchScore`, in-memory, no I/O) can compute the final
  * composite score without a second DB round-trip per candidate.
  *
  * `poolSize` is intentionally decoupled from the client's requested page size — it always
  * bounds the Stage-1 SQL candidate pool (default 300), independent of how many jobs the caller
- * ultimately renders (FR-12). Falls back to ordering by postedAt/createdAt descending with
- * `mustHaveSimilarity: null` when no profile embedding is provided.
+ * ultimately renders (FR-12). Pool selection is identical when no profile embedding is provided,
+ * but `mustHaveSimilarity` is then null. Displayed order is decided later by Stage 2.
  *
  * @param profileEmbedding The EMBEDDING_DIMENSION-dimension vector embedding of the user's
  *   profile skills, or null.
@@ -79,7 +81,7 @@ export async function getJobsWithSimilarity(
       FROM "JobListing"
       WHERE "classificationStatus" = 'COMPLETED'
         AND ($2::int IS NULL OR COALESCE("postedAt", "createdAt") >= NOW() - $2::int * INTERVAL '1 day')
-      ORDER BY "mustHaveSimilarity" DESC NULLS LAST, COALESCE("postedAt", "createdAt") DESC
+      ORDER BY COALESCE("postedAt", "createdAt") DESC, id ASC
       LIMIT $3::int;
       `,
       vectorStr,
@@ -108,7 +110,7 @@ export async function getJobsWithSimilarity(
       FROM "JobListing"
       WHERE "classificationStatus" = 'COMPLETED'
         AND ($1::int IS NULL OR COALESCE("postedAt", "createdAt") >= NOW() - $1::int * INTERVAL '1 day')
-      ORDER BY COALESCE("postedAt", "createdAt") DESC
+      ORDER BY COALESCE("postedAt", "createdAt") DESC, id ASC
       LIMIT $2::int;
       `,
       days,

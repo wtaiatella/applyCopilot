@@ -9,6 +9,7 @@ import { getJobsWithSimilarity } from "@/lib/db/job-query";
 import { EMBEDDING_DIMENSION } from "@/lib/ai/vector-service";
 import { effectiveDateOf } from "@/lib/jobs/effective-date";
 import { safeCleanup } from "./helpers/test-fixtures";
+import { assertSafeTestDb } from "./helpers/assert-safe-test-db";
 
 jest.mock("@/lib/auth/auth", () => ({
   auth: jest.fn(),
@@ -102,6 +103,7 @@ describe("GET /api/jobs — effective-date window, cap and ordering (APC-53 Phas
   }
 
   beforeAll(async () => {
+    assertSafeTestDb();
     const user = await prisma.user.create({
       data: {
         email: testEmail,
@@ -184,14 +186,38 @@ describe("GET /api/jobs — effective-date window, cap and ordering (APC-53 Phas
     expect(titles).not.toContain("ancient");
   });
 
-  it("Last 15 days includes the undated job ingested 10 days ago (ages by createdAt)", async () => {
+  // The pool is the NEWEST 300 in the window (T041), and the shared dev DB holds real listings,
+  // so a fixture's membership is decided by its rank under (effective date DESC, id ASC).
+  async function expectedInPool(key: string, days: number | null) {
+    const [{ rank }] = await prisma.$queryRawUnsafe<{ rank: number }[]>(
+      `SELECT COUNT(*)::int AS rank FROM "JobListing" j, "JobListing" f
+       WHERE f.id = $1 AND j."classificationStatus" = 'COMPLETED'
+         AND ($2::int IS NULL OR COALESCE(j."postedAt", j."createdAt") >= NOW() - $2::int * INTERVAL '1 day')
+         AND (COALESCE(j."postedAt", j."createdAt") > COALESCE(f."postedAt", f."createdAt")
+           OR (COALESCE(j."postedAt", j."createdAt") = COALESCE(f."postedAt", f."createdAt") AND j.id < f.id))`,
+      ids[key],
+      days,
+    );
+    return rank < 300;
+  }
+
+  it("Last 15 days includes the undated job ingested 10 days ago when it is in the newest-300 pool (ages by createdAt)", async () => {
     const titles = await fetchTitles("days=15");
-    expect(titles).toContain("undated10");
+    if (await expectedInPool("undated10", 15)) {
+      expect(titles).toContain("undated10");
+    } else {
+      expect(titles).not.toContain("undated10");
+    }
     expect(titles).not.toContain("ancient");
   });
 
   it("days=all applies no cutoff on the ranked path; days=999 is clamped to 365", async () => {
-    expect(await fetchTitles("days=all")).toContain("ancient");
+    const all = await fetchTitles("days=all");
+    if (await expectedInPool("ancient", null)) {
+      expect(all).toContain("ancient");
+    } else {
+      expect(all).not.toContain("ancient");
+    }
     expect(await fetchTitles("days=999")).not.toContain("ancient");
   });
 
@@ -218,8 +244,14 @@ describe("GET /api/jobs — effective-date window, cap and ordering (APC-53 Phas
     expect(fallback).toHaveLength(expected);
     // No cutoff: the 400-day-old fixture ranks identically (similarity 100) so it is eligible
     // on the ranked path; on the fallback path eligibility depends on being in the newest 300.
+    // Ranked pool is now the newest 300 by effective date, so membership follows the same rank
+    // rule as the fallback path.
     const rankedIds = ranked.map((r) => r.id);
-    expect(rankedIds).toContain(ids.ancient);
+    if (await expectedInPool("ancient", null)) {
+      expect(rankedIds).toContain(ids.ancient);
+    } else {
+      expect(rankedIds).not.toContain(ids.ancient);
+    }
 
     // Route-level cap: the page is clamped to the 1-100 limit, independent of the 300 pool.
     const res = await getJobsHandler(

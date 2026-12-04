@@ -39,9 +39,7 @@ const migrationDirs = fs
 
 const targetIdx = migrationDirs.indexOf(TARGET_MIGRATION);
 if (targetIdx === -1) {
-  throw new Error(
-    `Could not find ${TARGET_MIGRATION} under ${MIGRATIONS_DIR}`,
-  );
+  throw new Error(`Could not find ${TARGET_MIGRATION} under ${MIGRATIONS_DIR}`);
 }
 
 const PRE_1024_MIGRATIONS = migrationDirs.slice(0, targetIdx);
@@ -255,7 +253,10 @@ describe("Embedding pgvector 1024d schema migration proof (T015, APC-45)", () =>
     }>(
       `SELECT seniority, "salaryMin" FROM "UserPreferences" WHERE id = 'mig-prefs-1'`,
     );
-    expect(prefsRow.rows[0]).toEqual({ seniority: "senior", salaryMin: 120000 });
+    expect(prefsRow.rows[0]).toEqual({
+      seniority: "senior",
+      salaryMin: 120000,
+    });
   });
 
   it("(e) writes 1024-dim embeddings to UserProfile, JobListing, and SkillEmbedding and executes cosine similarity ranking", async () => {
@@ -297,7 +298,7 @@ describe("Embedding pgvector 1024d schema migration proof (T015, APC-45)", () =>
       FROM "JobListing"
       WHERE "classificationStatus" = 'COMPLETED'
         AND ($2::int IS NULL OR COALESCE("postedAt", "createdAt") >= NOW() - $2::int * INTERVAL '1 day')
-      ORDER BY "matchScore" DESC
+      ORDER BY COALESCE("postedAt", "createdAt") DESC, id ASC
       LIMIT $3;
       `,
       [profileVec, 15, 50],

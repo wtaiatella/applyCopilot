@@ -14,7 +14,11 @@ import {
   BackfillInProgressError,
   runEmbeddingBackfill,
 } from "@/services/embeddingBackfillService";
-import { makeTestEmail, safeCleanup } from "./helpers/test-fixtures";
+import {
+  deleteJobListingsWithChildren,
+  makeTestEmail,
+  safeCleanup,
+} from "./helpers/test-fixtures";
 
 jest.mock("@/lib/auth/auth", () => ({
   auth: jest.fn(),
@@ -70,9 +74,7 @@ describe("Backfill Skill Vocabulary Integration Tests (T015, APC-45)", () => {
   afterAll(async () => {
     await safeCleanup("backfill-skill-vocabulary.test.ts cleanup", async () => {
       if (createdJobIds.length > 0) {
-        await prisma.jobListing.deleteMany({
-          where: { id: { in: createdJobIds } },
-        });
+        await deleteJobListingsWithChildren(createdJobIds);
       }
       if (createdUserIds.length > 0) {
         await prisma.user.deleteMany({

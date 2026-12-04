@@ -31,6 +31,21 @@ describe("effective-date helpers", () => {
       expect(normalizePostedAt(d, NOW)).toEqual(d);
     });
 
+    it("keeps a date exactly +24h in the future and nulls +24h+1ms", () => {
+      const exact = new Date(NOW.getTime() + 24 * HOUR);
+      expect(normalizePostedAt(exact, NOW)).toEqual(exact);
+      expect(normalizePostedAt(new Date(NOW.getTime() + 24 * HOUR + 1), NOW)).toBeNull();
+    });
+
+    it("accepts ISO strings and rejects the empty string", () => {
+      const iso = new Date(NOW.getTime() - 3 * DAY).toISOString();
+      expect(normalizePostedAt(iso, NOW)).toEqual(new Date(iso));
+      expect(normalizePostedAt("", NOW)).toBeNull();
+      expect(
+        normalizePostedAt(new Date(NOW.getTime() + 25 * HOUR).toISOString(), NOW),
+      ).toBeNull();
+    });
+
     it("returns null for a date +25h in the future", () => {
       expect(normalizePostedAt(new Date(NOW.getTime() + 25 * HOUR), NOW)).toBeNull();
     });

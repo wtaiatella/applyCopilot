@@ -436,7 +436,7 @@ export default function PortalSettingsList() {
               label="Job Retention Period (Days)"
               name="jobRetentionDays"
               rules={[{ required: true, message: "Required" }]}
-              tooltip="Listings published more than this many days ago are deleted. Favorited, analyzed, applied-to, or CV-linked listings are always preserved."
+              tooltip="Listings older than this many days are deleted. Age is measured from the publication date, or from the date the listing was collected when it has no publication date. Favorited, analyzed, applied-to, or CV-linked listings are always preserved."
             >
               <InputNumber min={1} max={365} precision={0} style={{ width: "100%" }} />
             </Form.Item>

@@ -26,6 +26,7 @@ import path from "path";
 import { Pool, type PoolClient } from "pg";
 import { EMBEDDING_DIMENSION } from "@/lib/ai/vector-service";
 import { makeTestEmail, safeCleanup } from "./helpers/test-fixtures";
+import { assertSafeTestDb } from "./helpers/assert-safe-test-db";
 
 const MIGRATIONS_DIR = path.join(process.cwd(), "prisma/migrations");
 const TARGET_MIGRATION = "20261113120000_embeddings_1024d";
@@ -64,15 +65,7 @@ describe("Embedding pgvector 1024d schema migration proof (T015, APC-45)", () =>
   };
 
   beforeAll(async () => {
-    const dbUrl = process.env.DATABASE_URL ?? "";
-    const isTestDb = /test|localhost|127\.0\.0\.1/i.test(dbUrl);
-    if (!isTestDb) {
-      throw new Error(
-        "Refusing to run embedding-migration.test.ts: DATABASE_URL does not look like a " +
-          "local/test database (expected 'test', 'localhost', or '127.0.0.1' in the connection " +
-          "string). Aborting before any destructive SQL runs.",
-      );
-    }
+    assertSafeTestDb();
 
     client = await pool.connect();
 

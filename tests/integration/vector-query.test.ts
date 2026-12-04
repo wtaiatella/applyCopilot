@@ -3,9 +3,15 @@
  */
 import "dotenv/config";
 import { prisma, pool } from "@/lib/db/prisma";
-import { getJobsWithSimilarity } from "@/lib/db/job-query";
+import { getJobsWithSimilarity, STAGE1_POOL_SIZE } from "@/lib/db/job-query";
 import { EMBEDDING_DIMENSION } from "@/lib/ai/vector-service";
 import { safeCleanup } from "./helpers/test-fixtures";
+import { assertSafeTestDb } from "./helpers/assert-safe-test-db";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+// Pool-bound fixtures are dated in the future so they are always the newest rows in the shared
+// dev DB: their membership in the (<= 300) Stage-1 pool is deterministic regardless of DB size.
+const daysAhead = (n: number) => new Date(Date.now() + n * DAY_MS);
 
 describe("Vector Similarity Search Integration Tests (Stage 1, 768d, FR-12)", () => {
   const createdJobIds: string[] = [];
@@ -28,6 +34,8 @@ describe("Vector Similarity Search Integration Tests (Stage 1, 768d, FR-12)", ()
   };
 
   beforeAll(async () => {
+    assertSafeTestDb();
+
     // Make sure we have the pgvector extension enabled (just in case)
     await prisma
       .$executeRawUnsafe("CREATE EXTENSION IF NOT EXISTS vector;")
@@ -41,7 +49,7 @@ describe("Vector Similarity Search Integration Tests (Stage 1, 768d, FR-12)", ()
     };
 
     // Insert 4 jobs with different statuses, embeddings, jobFacts, and post dates
-    // Job 1: status=COMPLETED, postedAt=today, highly similar (vector first element = 0.9)
+    // Job 1: status=COMPLETED, postedAt=future (newest rows), highly similar (vector first element = 0.9)
     const job1 = await prisma.jobListing.create({
       data: {
         portalId: "portal1",
@@ -51,7 +59,7 @@ describe("Vector Similarity Search Integration Tests (Stage 1, 768d, FR-12)", ()
         url: "http://example.com/job1",
         isFullDescriptionFetched: true,
         classificationStatus: "COMPLETED",
-        postedAt: new Date(),
+        postedAt: daysAhead(401),
       },
     });
     createdJobIds.push(job1.id);
@@ -62,7 +70,7 @@ describe("Vector Similarity Search Integration Tests (Stage 1, 768d, FR-12)", ()
       job1.id,
     );
 
-    // Job 2: status=COMPLETED, postedAt=today, less similar (vector first element = -0.9)
+    // Job 2: status=COMPLETED, postedAt=future (newest rows), less similar (vector first element = -0.9)
     const job2 = await prisma.jobListing.create({
       data: {
         portalId: "portal1",
@@ -72,7 +80,7 @@ describe("Vector Similarity Search Integration Tests (Stage 1, 768d, FR-12)", ()
         url: "http://example.com/job2",
         isFullDescriptionFetched: true,
         classificationStatus: "COMPLETED",
-        postedAt: new Date(),
+        postedAt: daysAhead(400),
       },
     });
     createdJobIds.push(job2.id);
@@ -83,7 +91,7 @@ describe("Vector Similarity Search Integration Tests (Stage 1, 768d, FR-12)", ()
       job2.id,
     );
 
-    // Job 3: status=PENDING, postedAt=today, identical vector to job 1 but NOT completed
+    // Job 3: status=PENDING, postedAt=future (newest rows), identical vector to job 1 but NOT completed
     const job3 = await prisma.jobListing.create({
       data: {
         portalId: "portal1",
@@ -93,7 +101,7 @@ describe("Vector Similarity Search Integration Tests (Stage 1, 768d, FR-12)", ()
         url: "http://example.com/job3",
         isFullDescriptionFetched: true,
         classificationStatus: "PENDING",
-        postedAt: new Date(),
+        postedAt: daysAhead(402),
       },
     });
     createdJobIds.push(job3.id);
@@ -156,7 +164,7 @@ describe("Vector Similarity Search Integration Tests (Stage 1, 768d, FR-12)", ()
     queryEmbedding[0] = 0.8;
 
     const results = onlyOurJobs(
-      await getJobsWithSimilarity(queryEmbedding, 15, 1000),
+      await getJobsWithSimilarity(queryEmbedding, 15, STAGE1_POOL_SIZE),
     );
 
     // Should return Job 1 and Job 2, but NOT Job 3 (PENDING) and NOT Job 4 (too old)
@@ -179,7 +187,7 @@ describe("Vector Similarity Search Integration Tests (Stage 1, 768d, FR-12)", ()
     queryEmbedding[0] = 0.8;
 
     const results = onlyOurJobs(
-      await getJobsWithSimilarity(queryEmbedding, 15, 1000),
+      await getJobsWithSimilarity(queryEmbedding, 15, STAGE1_POOL_SIZE),
     );
 
     const job1Result = results.find((r) => r.title === "Highly Similar Job");
@@ -193,7 +201,11 @@ describe("Vector Similarity Search Integration Tests (Stage 1, 768d, FR-12)", ()
     const wrongDimensionEmbedding = new Array(512).fill(0.1);
 
     const results = onlyOurJobs(
-      await getJobsWithSimilarity(wrongDimensionEmbedding, 15, 1000),
+      await getJobsWithSimilarity(
+        wrongDimensionEmbedding,
+        15,
+        STAGE1_POOL_SIZE,
+      ),
     );
 
     expect(results.length).toBeGreaterThan(0);
@@ -201,14 +213,19 @@ describe("Vector Similarity Search Integration Tests (Stage 1, 768d, FR-12)", ()
   });
 
   it("should return jobs ordered chronologically with null mustHaveSimilarity when query embedding is null", async () => {
-    const results = onlyOurJobs(await getJobsWithSimilarity(null, 15, 1000));
+    const results = onlyOurJobs(
+      await getJobsWithSimilarity(null, 15, STAGE1_POOL_SIZE),
+    );
 
     // Should return completed jobs inside 15-day range: Job 1 and Job 2
     expect(results).toHaveLength(2);
     expect(results.every((r) => r.mustHaveSimilarity === null)).toBe(true);
 
-    // Should be ordered by postedAt / createdAt descending (they were created in order, so the latest is returned)
-    expect(results[0].title).toBeDefined();
+    // Effective-date DESC: "Highly Similar Job" (+401d) precedes "Less Similar Job" (+400d).
+    expect(results.map((r) => r.title)).toEqual([
+      "Highly Similar Job",
+      "Less Similar Job",
+    ]);
   });
 
   it("should extend the date range filtering when daysLimit parameter is larger", async () => {
@@ -217,12 +234,26 @@ describe("Vector Similarity Search Integration Tests (Stage 1, 768d, FR-12)", ()
 
     // Use 40 days limit to include the old completed job (Job 4)
     const results = onlyOurJobs(
-      await getJobsWithSimilarity(queryEmbedding, 40, 1000),
+      await getJobsWithSimilarity(queryEmbedding, 40, STAGE1_POOL_SIZE),
     );
 
-    // Should return Job 1, Job 2, and Job 4 (Job 3 is still skipped because of status=PENDING)
-    expect(results).toHaveLength(3);
-    expect(results.map((r) => r.title)).toContain("Old Completed Job");
+    // Job 1 and Job 2 are always in the pool; Job 3 is skipped (status=PENDING).
+    expect(results.map((r) => r.title)).toEqual(
+      expect.arrayContaining(["Highly Similar Job", "Less Similar Job"]),
+    );
+    expect(results.map((r) => r.title)).not.toContain("Pending Job");
+
+    // Job 4 (30 days old) is inside the 40-day window; it is in the pool unless the pool is
+    // already full of newer rows (shared dev DB), which is the only legitimate way to miss it.
+    const all = await getJobsWithSimilarity(
+      queryEmbedding,
+      40,
+      STAGE1_POOL_SIZE,
+    );
+    const old = all.find((r) => r.title === "Old Completed Job");
+    if (!old) {
+      expect(all).toHaveLength(STAGE1_POOL_SIZE);
+    }
   });
 
   it("decouples poolSize (Stage-1 candidate pool) from any client-facing page size — a small poolSize still bounds the SQL LIMIT independently (FR-12)", async () => {
@@ -249,5 +280,43 @@ describe("Vector Similarity Search Integration Tests (Stage 1, 768d, FR-12)", ()
     );
     const all = await getJobsWithSimilarity(queryEmbedding, 40);
     expect(all.length).toBeLessThanOrEqual(300);
+  });
+
+  describe("poolSize clamp (APC-53 T048)", () => {
+    const q = () => {
+      const v = new Array(EMBEDDING_DIMENSION).fill(0.1);
+      v[0] = 0.8;
+      return v;
+    };
+
+    // The deterministic proof of the clamp is tests/unit/jobQueryPoolClamp.test.ts; this one is
+    // only meaningful when the DB holds more than 300 completed rows.
+    it("caps poolSize 1000 at 300 rows", async () => {
+      const results = await getJobsWithSimilarity(q(), 40, 1000);
+      expect(STAGE1_POOL_SIZE).toBe(300);
+      expect(results.length).toBeLessThanOrEqual(300);
+      // Newest fixtures are always inside the capped pool.
+      expect(onlyOurJobs(results).map((r) => r.title)).toEqual(
+        expect.arrayContaining(["Highly Similar Job", "Less Similar Job"]),
+      );
+    });
+
+    it("clamps poolSize 0 and -5 to 1 row (ranked and fallback branches)", async () => {
+      for (const size of [0, -5]) {
+        const ranked = await getJobsWithSimilarity(q(), 40, size);
+        expect(ranked).toHaveLength(1);
+        expect(ranked[0].title).toBe("Highly Similar Job"); // newest row
+        const fallback = await getJobsWithSimilarity(null, 40, size);
+        expect(fallback).toHaveLength(1);
+      }
+    });
+
+    it("treats NaN / Infinity poolSize as the default (300) without error", async () => {
+      for (const size of [NaN, Infinity, -Infinity]) {
+        const results = await getJobsWithSimilarity(q(), 40, size);
+        expect(results.length).toBeGreaterThanOrEqual(2);
+        expect(results.length).toBeLessThanOrEqual(300);
+      }
+    });
   });
 });

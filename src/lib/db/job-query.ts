@@ -19,6 +19,9 @@ export interface JobSimilarityResult {
   mustHaveSimilarity: number | null;
 }
 
+/** Single source of truth for the Stage-1 candidate pool size (default and upper bound). */
+export const STAGE1_POOL_SIZE = 300;
+
 /**
  * Stage 1 (pgvector prefilter) of the two-stage ranking pipeline (spectech.md Architecture):
  * retrieves the candidate pool: the NEWEST `poolSize` listings by effective date
@@ -38,12 +41,13 @@ export interface JobSimilarityResult {
  * @param daysLimit Max age of jobs in days, measured on the effective date
  *   (`COALESCE("postedAt","createdAt")`); `null` means no age cutoff ("Any time"). Undated
  *   listings are NOT exempt from the cutoff — they age by `createdAt`.
- * @param poolSize Max number of Stage-1 candidates to return (default 300).
+ * @param poolSize Max number of Stage-1 candidates to return (default and cap: STAGE1_POOL_SIZE =
+ *   300; clamped to an integer in [1, 300], non-finite values fall back to the default).
  */
 export async function getJobsWithSimilarity(
   profileEmbedding: number[] | null,
   daysLimit: number | null = 15,
-  poolSize: number = 300,
+  poolSize: number = STAGE1_POOL_SIZE,
 ): Promise<JobSimilarityResult[]> {
   // Guard against a non-finite/NaN caller-supplied value reaching Math.max/Math.min (which never
   // resolve NaN to a finite number) and, in turn, the raw SQL LIMIT/INTERVAL — fall back to this
@@ -52,8 +56,13 @@ export async function getJobsWithSimilarity(
     daysLimit === null
       ? null
       : Math.max(1, Number.isFinite(daysLimit) ? Math.trunc(daysLimit) : 15);
-  const safePoolSize = Number.isFinite(poolSize) ? poolSize : 300;
-  const maxPoolSize = Math.max(1, safePoolSize);
+  const maxPoolSize = Math.min(
+    STAGE1_POOL_SIZE,
+    Math.max(
+      1,
+      Number.isFinite(poolSize) ? Math.trunc(poolSize) : STAGE1_POOL_SIZE,
+    ),
+  );
 
   if (profileEmbedding && profileEmbedding.length === EMBEDDING_DIMENSION) {
     const vectorStr = `[${profileEmbedding.join(",")}]`;

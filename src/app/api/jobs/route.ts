@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth/auth";
 import { prisma } from "@/lib/db/prisma";
-import { getJobsWithSimilarity } from "@/lib/db/job-query";
+import { getJobsWithSimilarity, STAGE1_POOL_SIZE } from "@/lib/db/job-query";
 import { computeMatchScore } from "@/services/matchScorer";
 import {
   fetchSkillVectors,
@@ -17,9 +17,9 @@ import { parseDays } from "@/lib/jobs/parse-days";
 import { compareScoredJobs } from "@/lib/jobs/ordering";
 import { toPreferencePeriod, type SalaryFit } from "@/lib/salary/salary";
 
-// Fixed Stage-1 SQL prefilter pool size — intentionally decoupled from the client's requested
-// page size (FR-12, spectech.md Architecture "Two-stage ranking" Technical Decision).
-const STAGE1_POOL_SIZE = 300;
+// Stage-1 SQL prefilter pool size (STAGE1_POOL_SIZE, imported from job-query) is intentionally
+// decoupled from the client's requested page size (FR-12, spectech.md Architecture "Two-stage
+// ranking" Technical Decision).
 
 // Same all-null default shape as GET /api/profile/preferences (spectech.md Clarifications &
 // Assumptions) — used whenever the user never saved preferences, so Stage 2 still runs with

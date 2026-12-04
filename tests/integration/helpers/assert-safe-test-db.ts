@@ -1,5 +1,5 @@
 /**
- * Guard for tests that call the real, global purgeExpiredOrphanJobs.
+ * Guard for integration tests that write to (or run global operations against) the database.
  * Refuses to run unless DATABASE_URL points at the dev DB (or a *_test DB).
  */
 const ALLOWED_EXACT = new Set(["applycopilot_dev"]);
@@ -22,12 +22,12 @@ export function assertSafeTestDb(
   const name = parseDbName(url);
   if (!name) {
     throw new Error(
-      "Refusing to run destructive purge test: DATABASE_URL is missing or unparsable.",
+      "Refusing to run integration test: DATABASE_URL is missing or unparsable.",
     );
   }
   if (!ALLOWED_EXACT.has(name) && !name.endsWith("_test")) {
     throw new Error(
-      `Refusing to run destructive purge test against database "${name}". Allowed: applycopilot_dev or *_test.`,
+      `Refusing to run integration test against database "${name}". Allowed: applycopilot_dev or *_test.`,
     );
   }
   return name;

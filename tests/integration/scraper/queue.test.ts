@@ -30,13 +30,20 @@ describe("Scraper Queue Manager & Engine Integration", () => {
   // bypassing intake normalization) so they outrank every real row and any real
   // future-dated row in the shared dev DB for both enqueue (LIMIT 50) and the
   // global picker. Assertions below only inspect fixture ids.
-  let preexistingTaskIds = new Set<string>();
+  // Global side-effect sweep: scheduleListTasks / enqueueDeepTasks also create tasks for real dev
+  // listings and portal configs. Only tests that call them opt in via markSweepStart(), which
+  // captures the DATABASE clock (createdAt is a zone-less UTC timestamp, same convention as the
+  // picker's `now() AT TIME ZONE 'UTC'`) right before the call under test, with no margin. The
+  // afterEach then deletes only PENDING DEEP/LIST tasks created at/after that instant; tests that
+  // never opt in run no global delete (RUNNING/COMPLETED/FAILED tasks are never touched).
+  let sweepSince: Date | null = null;
 
-  beforeEach(async () => {
-    preexistingTaskIds = new Set(
-      (await prisma.scrapeTask.findMany({ select: { id: true } })).map((t) => t.id),
-    );
-  });
+  async function markSweepStart() {
+    const [{ now }] = await prisma.$queryRaw<Array<{ now: Date }>>`
+      SELECT clock_timestamp() AT TIME ZONE 'UTC' AS now
+    `;
+    sweepSince = now;
+  }
   async function makeListing(
     label: string,
     opts: { postedAt?: Date | null; createdAt?: Date; fetched?: boolean } = {},
@@ -84,17 +91,19 @@ describe("Scraper Queue Manager & Engine Integration", () => {
   afterEach(async () => {
     // Tasks enqueued for the fixture listings
     await prisma.scrapeTask.deleteMany({ where: { portalId: FIXTURE_PORTAL } });
-    // enqueueDeepTasks is global: it also created DEEP tasks for real dev
-    // listings. Remove only PENDING DEEP tasks that did not exist before this test.
-    await safeCleanup("queue.test enqueue side effects", () =>
-      prisma.scrapeTask.deleteMany({
-        where: {
-          type: "DEEP",
-          status: "PENDING",
-          id: { notIn: [...preexistingTaskIds] },
-        },
-      }),
-    );
+    if (sweepSince) {
+      const since = sweepSince;
+      sweepSince = null;
+      await safeCleanup("queue.test enqueue/schedule side effects", () =>
+        prisma.scrapeTask.deleteMany({
+          where: {
+            type: { in: ["DEEP", "LIST"] },
+            status: "PENDING",
+            createdAt: { gte: since },
+          },
+        }),
+      );
+    }
     if (taskIds.length) {
       await prisma.scrapeTask.deleteMany({ where: { id: { in: taskIds } } });
     }
@@ -130,6 +139,7 @@ describe("Scraper Queue Manager & Engine Integration", () => {
     });
     portalIds.push(config.id);
 
+    await markSweepStart();
     await scheduleListTasks();
 
     // Check if task was scheduled
@@ -155,6 +165,7 @@ describe("Scraper Queue Manager & Engine Integration", () => {
     });
     portalIds.push(config.id);
 
+    await markSweepStart();
     await scheduleListTasks();
 
     const tasks = await prisma.scrapeTask.findMany({
@@ -181,6 +192,7 @@ describe("Scraper Queue Manager & Engine Integration", () => {
     });
     jobIds.push(jobListing.id);
 
+    await markSweepStart();
     await enqueueDeepTasks();
 
     const tasks = await prisma.scrapeTask.findMany({
@@ -261,7 +273,8 @@ describe("Scraper Queue Manager & Engine Integration", () => {
       });
       await makeTask(job.url, "COMPLETED");
 
-      await enqueueDeepTasks();
+      await markSweepStart();
+    await enqueueDeepTasks();
 
       const tasks = await deepTasksFor(job.url);
       expect(tasks.filter((t) => t.status === "PENDING")).toHaveLength(1);
@@ -276,7 +289,8 @@ describe("Scraper Queue Manager & Engine Integration", () => {
         });
         await makeTask(job.url, status);
 
-        await enqueueDeepTasks();
+        await markSweepStart();
+    await enqueueDeepTasks();
 
         expect(await deepTasksFor(job.url)).toHaveLength(1);
       },
@@ -294,7 +308,8 @@ describe("Scraper Queue Manager & Engine Integration", () => {
         postedAt: new Date(Date.now() + (100 * 24 + 18) * HOUR),
       });
 
-      await enqueueDeepTasks();
+      await markSweepStart();
+    await enqueueDeepTasks();
 
       expect(await deepTasksFor(open.url)).toHaveLength(1);
     });
@@ -312,7 +327,8 @@ describe("Scraper Queue Manager & Engine Integration", () => {
         createdAt: new Date(Date.now() + 100 * 24 * HOUR),
       });
 
-      await enqueueDeepTasks();
+      await markSweepStart();
+    await enqueueDeepTasks();
 
       const [tNew] = await deepTasksFor(newest.url);
       const [tOld] = await deepTasksFor(older.url);
@@ -377,11 +393,38 @@ describe("Scraper Queue Manager & Engine Integration", () => {
         { createdAt: new Date(Date.now() - 1000) },
       );
 
-      // orphan key = its createdAt (~now) beats the stale listing key (400 days ago).
-      // Residual dependence: a real PENDING task keyed within the last second
-      // (a running dev worker) could outrank the orphan.
-      expect(await pickNextPendingTaskId()).toBe(orphan.id);
-      expect(staleTask.id).not.toBe(orphan.id);
+      // NOTE: the oracle below duplicates the picker SQL (so it can drift from src/), and the
+      // real-picker assertion further down is conditional: a real task may outrank the fixtures.
+      // SQL oracle mirroring the picker ordering, restricted to the fixture portal: the orphan
+      // key (its own createdAt, ~now) must beat the stale listing key (400 days ago).
+      const ranked = await prisma.$queryRaw<Array<{ id: string }>>`
+        SELECT t."id"
+        FROM "ScrapeTask" t
+        WHERE t."status" = 'PENDING'
+          AND t."portalId" = ${FIXTURE_PORTAL}
+          AND t."createdAt" <= (now() AT TIME ZONE 'UTC')
+        ORDER BY COALESCE(
+          (SELECT MAX(COALESCE(jl."postedAt", jl."createdAt"))
+           FROM "JobListing" jl
+           WHERE jl."portalId" = t."portalId" AND jl."url" = t."searchUrl"),
+          t."createdAt"
+        ) DESC, t."createdAt" ASC
+      `;
+      expect(ranked.map((r) => r.id)).toEqual([orphan.id, staleTask.id]);
+
+      // The real picker is global. If it returns a fixture task it must be the orphan; if a real
+      // task (e.g. one the dev worker just created) outranks the fixture, that is a legitimate
+      // pick, so it is only verified to be a non-fixture task (no flake, no real-data writes).
+      const picked = await pickNextPendingTaskId();
+      if (picked === orphan.id || picked === staleTask.id) {
+        expect(picked).toBe(orphan.id);
+      } else {
+        const pickedTask = await prisma.scrapeTask.findUnique({
+          where: { id: picked! },
+        });
+        expect(pickedTask).not.toBeNull();
+        expect(pickedTask!.portalId).not.toBe(FIXTURE_PORTAL);
+      }
     });
   });
 });

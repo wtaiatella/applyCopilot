@@ -8,6 +8,7 @@ import { auth } from "@/lib/auth/auth";
 import { EMBEDDING_DIMENSION } from "@/lib/ai/vector-service";
 import { logger } from "@/lib/logging/logger";
 import { safeCleanup } from "./helpers/test-fixtures";
+import { stage1Restriction } from "./helpers/stage1-restriction";
 
 jest.mock("@/lib/auth/auth", () => ({
   auth: jest.fn(),
@@ -16,21 +17,10 @@ jest.mock("@/lib/auth/auth", () => ({
 // Pass-through wrapper around the real Stage-1 query. By default it changes nothing; the APC-44
 // salary-summary suite sets `stage1Restriction` so the (shared dev DB's) unrelated jobs are not
 // scored, which lets it assert exact counter sums against its own fixtures.
-const stage1Restriction: { ids: string[] | null } = { ids: null };
-jest.mock("@/lib/db/job-query", () => {
-  const actual = jest.requireActual("@/lib/db/job-query");
-  return {
-    ...actual,
-    getJobsWithSimilarity: async (...args: unknown[]) => {
-      const rows = await actual.getJobsWithSimilarity(...args);
-      return stage1Restriction.ids
-        ? rows.filter((r: { id: string }) =>
-            stage1Restriction.ids!.includes(r.id),
-          )
-        : rows;
-    },
-  };
-});
+jest.mock("@/lib/db/job-query", () =>
+  // eslint-disable-next-line @typescript-eslint/no-require-imports -- hoisted factory cannot use ESM imports
+  require("./helpers/stage1-restriction").jobQueryMockFactory(),
+);
 
 interface JobsApiResponseItem {
   id: string;

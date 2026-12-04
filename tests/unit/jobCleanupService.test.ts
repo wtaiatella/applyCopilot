@@ -160,6 +160,20 @@ describe("jobCleanupService (APC-24 / US-3)", () => {
           durationMs: expect.any(Number),
         }),
       );
+      // Key allowlist: nothing beyond counters/dates may be logged (no descriptions or user data).
+      const purgeLog = (logger.info as jest.Mock).mock.calls.find(
+        (c) => c[0] === "[JobCleanup] Successfully purged orphan jobs",
+      );
+      expect(Object.keys(purgeLog![1]).sort()).toEqual(
+        [
+          "purgedCount",
+          "purgedTaskCount",
+          "skippedProtectedRace",
+          "retentionDays",
+          "cutoffDate",
+          "durationMs",
+        ].sort(),
+      );
     });
 
     it("deletes candidates in chunks of 500", async () => {

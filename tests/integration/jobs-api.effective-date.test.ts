@@ -10,6 +10,7 @@ import { EMBEDDING_DIMENSION } from "@/lib/ai/vector-service";
 import { effectiveDateOf } from "@/lib/jobs/effective-date";
 import { safeCleanup } from "./helpers/test-fixtures";
 import { assertSafeTestDb } from "./helpers/assert-safe-test-db";
+import { stage1Restriction } from "./helpers/stage1-restriction";
 
 jest.mock("@/lib/auth/auth", () => ({
   auth: jest.fn(),
@@ -17,21 +18,10 @@ jest.mock("@/lib/auth/auth", () => ({
 
 // Pass-through wrapper over the real Stage-1 query that can restrict the returned rows to this
 // suite's fixtures (the shared dev DB holds real listings). The SQL itself always runs for real.
-const stage1Restriction: { ids: string[] | null } = { ids: null };
-jest.mock("@/lib/db/job-query", () => {
-  const actual = jest.requireActual("@/lib/db/job-query");
-  return {
-    ...actual,
-    getJobsWithSimilarity: async (...args: unknown[]) => {
-      const rows = await actual.getJobsWithSimilarity(...args);
-      return stage1Restriction.ids
-        ? rows.filter((r: { id: string }) =>
-            stage1Restriction.ids!.includes(r.id),
-          )
-        : rows;
-    },
-  };
-});
+jest.mock("@/lib/db/job-query", () =>
+  // eslint-disable-next-line @typescript-eslint/no-require-imports -- hoisted factory cannot use ESM imports
+  require("./helpers/stage1-restriction").jobQueryMockFactory(),
+);
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const daysAgo = (n: number) => new Date(Date.now() - n * DAY_MS);

@@ -233,9 +233,12 @@ describe("Vector Similarity Search Integration Tests (Stage 1, 768d, FR-12)", ()
     queryEmbedding[0] = 0.8;
 
     // Use 40 days limit to include the old completed job (Job 4)
-    const results = onlyOurJobs(
-      await getJobsWithSimilarity(queryEmbedding, 40, STAGE1_POOL_SIZE),
+    const all = await getJobsWithSimilarity(
+      queryEmbedding,
+      40,
+      STAGE1_POOL_SIZE,
     );
+    const results = onlyOurJobs(all);
 
     // Job 1 and Job 2 are always in the pool; Job 3 is skipped (status=PENDING).
     expect(results.map((r) => r.title)).toEqual(
@@ -245,14 +248,9 @@ describe("Vector Similarity Search Integration Tests (Stage 1, 768d, FR-12)", ()
 
     // Job 4 (30 days old) is inside the 40-day window; it is in the pool unless the pool is
     // already full of newer rows (shared dev DB), which is the only legitimate way to miss it.
-    const all = await getJobsWithSimilarity(
-      queryEmbedding,
-      40,
-      STAGE1_POOL_SIZE,
-    );
     const old = all.find((r) => r.title === "Old Completed Job");
-    if (!old) {
-      expect(all).toHaveLength(STAGE1_POOL_SIZE);
+    if (all.length < STAGE1_POOL_SIZE) {
+      expect(old).toBeDefined();
     }
   });
 

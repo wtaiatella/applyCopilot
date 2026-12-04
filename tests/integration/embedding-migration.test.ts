@@ -296,7 +296,7 @@ describe("Embedding pgvector 1024d schema migration proof (T015, APC-45)", () =>
         ((1 - (embedding <=> $1::vector)) * 100) as "matchScore"
       FROM "JobListing"
       WHERE "classificationStatus" = 'COMPLETED'
-        AND ("postedAt" >= NOW() - $2 * INTERVAL '1 day' OR "postedAt" IS NULL)
+        AND ($2::int IS NULL OR COALESCE("postedAt", "createdAt") >= NOW() - $2::int * INTERVAL '1 day')
       ORDER BY "matchScore" DESC
       LIMIT $3;
       `,

@@ -13,6 +13,8 @@ import type { ProfileFacts } from "@/lib/validation/profileFactsSchema";
 import type { JobFacts } from "@/lib/validation/jobFactsSchema";
 import type { UserPreferencesDTO } from "@/types/profile";
 import { logger } from "@/lib/logging/logger";
+import { parseDays } from "@/lib/jobs/parse-days";
+import { compareScoredJobs } from "@/lib/jobs/ordering";
 import { toPreferencePeriod, type SalaryFit } from "@/lib/salary/salary";
 
 // Fixed Stage-1 SQL prefilter pool size — intentionally decoupled from the client's requested
@@ -82,7 +84,7 @@ export async function GET(request: Request) {
     const limitVal = searchParams.get("limit");
     const minMatchVal = searchParams.get("minMatch");
 
-    const days = daysVal ? parseInt(daysVal, 10) : 15;
+    const days = parseDays(daysVal);
     const rawLimit = limitVal ? parseInt(limitVal, 10) : 50;
     // Clamp to [1, 100] regardless of requested value — out-of-range values are clamped, not
     // rejected, so no new error path is introduced for existing callers (REM-12, spectech.md
@@ -320,16 +322,9 @@ export async function GET(request: Request) {
       ...skillScoringCounters,
     });
 
-    // Sort: disqualified jobs demoted to the end, then by composite score DESC, then jobs with
-    // no score at all last within their group (spectech.md Architecture — Stage 2 sort
-    // contract).
-    scoredJobs.sort((a, b) => {
-      if (a.disqualified !== b.disqualified) return a.disqualified ? 1 : -1;
-      if (a.matchScore === null && b.matchScore === null) return 0;
-      if (a.matchScore === null) return 1;
-      if (b.matchScore === null) return -1;
-      return b.matchScore - a.matchScore;
-    });
+    // Sort: disqualified last, composite score DESC (null last), then newer effective date
+    // first, then id for determinism (spectech D-8).
+    scoredJobs.sort(compareScoredJobs);
 
     // Apply minMatch filter on the FINAL composite score, then slice to the client's requested/
     // clamped limit (1-100, unchanged) — the same minMatch/limit contract as before, now

@@ -262,6 +262,14 @@ describe("GET /api/jobs — Stage 1 + Stage 2 composite scoring end-to-end (T034
       user: { id: userId, email: testEmail, role: "USER" },
       expires: "any",
     });
+    // Scope Stage 2 to this suite's fixtures: the shared dev DB holds real listings, and a
+    // disqualified fixture sorts last, so it would otherwise fall outside the `limit=100` page.
+    // Fixtures share the profile's exact embedding, so they always rank inside the Stage-1 pool.
+    stage1Restriction.ids = createdJobIds;
+  });
+
+  afterEach(() => {
+    stage1Restriction.ids = null;
   });
 
   function onlyOurJobs(jobs: JobsApiResponseItem[]): JobsApiResponseItem[] {

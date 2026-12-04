@@ -33,20 +33,24 @@ export interface JobSimilarityResult {
  *
  * @param profileEmbedding The EMBEDDING_DIMENSION-dimension vector embedding of the user's
  *   profile skills, or null.
- * @param daysLimit Max age of jobs in days (calculated from postedAt/createdAt).
+ * @param daysLimit Max age of jobs in days, measured on the effective date
+ *   (`COALESCE("postedAt","createdAt")`); `null` means no age cutoff ("Any time"). Undated
+ *   listings are NOT exempt from the cutoff — they age by `createdAt`.
  * @param poolSize Max number of Stage-1 candidates to return (default 300).
  */
 export async function getJobsWithSimilarity(
   profileEmbedding: number[] | null,
-  daysLimit: number = 15,
+  daysLimit: number | null = 15,
   poolSize: number = 300,
 ): Promise<JobSimilarityResult[]> {
   // Guard against a non-finite/NaN caller-supplied value reaching Math.max/Math.min (which never
   // resolve NaN to a finite number) and, in turn, the raw SQL LIMIT/INTERVAL — fall back to this
   // function's own defaults, matching the defaults declared on its parameters.
-  const safeDaysLimit = Number.isFinite(daysLimit) ? daysLimit : 15;
+  const days: number | null =
+    daysLimit === null
+      ? null
+      : Math.max(1, Number.isFinite(daysLimit) ? Math.trunc(daysLimit) : 15);
   const safePoolSize = Number.isFinite(poolSize) ? poolSize : 300;
-  const days = Math.max(1, safeDaysLimit);
   const maxPoolSize = Math.max(1, safePoolSize);
 
   if (profileEmbedding && profileEmbedding.length === EMBEDDING_DIMENSION) {
@@ -74,9 +78,9 @@ export async function getJobsWithSimilarity(
         ((1 - (embedding <=> $1::vector)) * 100) as "mustHaveSimilarity"
       FROM "JobListing"
       WHERE "classificationStatus" = 'COMPLETED'
-        AND ("postedAt" >= NOW() - $2 * INTERVAL '1 day' OR "postedAt" IS NULL)
+        AND ($2::int IS NULL OR COALESCE("postedAt", "createdAt") >= NOW() - $2::int * INTERVAL '1 day')
       ORDER BY "mustHaveSimilarity" DESC NULLS LAST, COALESCE("postedAt", "createdAt") DESC
-      LIMIT $3;
+      LIMIT $3::int;
       `,
       vectorStr,
       days,
@@ -103,9 +107,9 @@ export async function getJobsWithSimilarity(
         NULL as "mustHaveSimilarity"
       FROM "JobListing"
       WHERE "classificationStatus" = 'COMPLETED'
-        AND ("postedAt" >= NOW() - $1 * INTERVAL '1 day' OR "postedAt" IS NULL)
+        AND ($1::int IS NULL OR COALESCE("postedAt", "createdAt") >= NOW() - $1::int * INTERVAL '1 day')
       ORDER BY COALESCE("postedAt", "createdAt") DESC
-      LIMIT $2;
+      LIMIT $2::int;
       `,
       days,
       maxPoolSize,

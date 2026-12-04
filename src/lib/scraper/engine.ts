@@ -10,6 +10,12 @@ import {
   describeUntrustedForLog,
 } from "@/lib/validation/jobFactsSchema";
 import type { SalaryPeriod } from "@/lib/salary/salary";
+import {
+  normalizePostedAt,
+  retentionCutoff,
+  isExpiredByPublication,
+} from "@/lib/jobs/effective-date";
+import { getRetentionDays } from "@/services/jobCleanupService";
 
 const turndown = new TurndownService({
   headingStyle: "atx",
@@ -479,8 +485,20 @@ export async function runTask(taskId: string) {
         data: { progress: 80 },
       });
 
+      // Retention is read live once per LIST task (never cached across crawls).
+      const retentionDays = await getRetentionDays();
+      const now = new Date();
+      const cutoff = retentionCutoff(retentionDays, now);
+      let skippedExpired = 0;
       let jobsAdded = 0;
       for (const item of results) {
+        // Portal dates are untrusted: invalid or >24h-future become null (undated).
+        const postedAt = normalizePostedAt(item.postedAt, now);
+        if (postedAt && isExpiredByPublication(postedAt, cutoff)) {
+          // Expired at intake: no upsert, hence no DEEP task and no classification.
+          skippedExpired++;
+          continue;
+        }
         if (item.salaryMin === 0 || item.salaryMax === 0) {
           logger.debug("Zero salary treated as unstated", {
             jobExternalId: item.externalJobId,
@@ -526,7 +544,7 @@ export async function runTask(taskId: string) {
             countries: item.countries || [],
             jobType: item.jobType || null,
             experienceLevel: item.experienceLevel || null,
-            postedAt: item.postedAt || null,
+            postedAt,
             salaryMin: item.salaryMin || null,
             salaryMax: item.salaryMax || null,
             salaryPeriod: salaryPeriod ?? null,
@@ -544,7 +562,7 @@ export async function runTask(taskId: string) {
             countries: item.countries || [],
             jobType: item.jobType || null,
             experienceLevel: item.experienceLevel || null,
-            postedAt: item.postedAt || null,
+            postedAt,
             salaryMin: item.salaryMin || null,
             salaryMax: item.salaryMax || null,
             salaryPeriod: hasSalaryData ? (salaryPeriod ?? null) : undefined,
@@ -553,6 +571,15 @@ export async function runTask(taskId: string) {
         });
         jobsAdded++;
       }
+
+      logger.info("[Scraper Engine] LIST intake summary", {
+        taskId,
+        portalId: task.portalId,
+        retentionDays,
+        received: results.length,
+        stored: jobsAdded,
+        skippedExpired,
+      });
 
       await prisma.scrapeTask.update({
         where: { id: taskId },

@@ -295,22 +295,25 @@ export async function runClassificationWorker(
       }
 
       // Step 2: Fetch next batch of eligible pending jobs ordered newest-first
-      const fetchedJobs = await prisma.jobListing.findMany({
-        where: {
-          isFullDescriptionFetched: true,
-          classificationStatus: "PENDING",
-          classificationAttempts: { lt: maxAttempts },
-        },
-        take: batchSize,
-        orderBy: { createdAt: "desc" },
-        select: {
-          id: true,
-          title: true,
-          company: true,
-          fullDescription: true,
-          classificationAttempts: true,
-        },
-      });
+      // Raw SQL: Prisma orderBy cannot express COALESCE(postedAt, createdAt), and
+      // NULLS handling would put undated rows first/last instead of interleaved.
+      const fetchedJobs = await prisma.$queryRaw<
+        Array<{
+          id: string;
+          title: string;
+          company: string;
+          fullDescription: string | null;
+          classificationAttempts: number;
+        }>
+      >`
+        SELECT "id", "title", "company", "fullDescription", "classificationAttempts"
+        FROM "JobListing"
+        WHERE "isFullDescriptionFetched" = true
+          AND "classificationStatus" = 'PENDING'
+          AND "classificationAttempts" < ${maxAttempts}
+        ORDER BY COALESCE("postedAt", "createdAt") DESC, "createdAt" DESC, "id" ASC
+        LIMIT ${batchSize}
+      `;
 
       const pendingJobs = (fetchedJobs ?? []).filter(
         (job) =>

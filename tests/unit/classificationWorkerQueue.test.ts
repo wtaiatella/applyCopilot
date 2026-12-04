@@ -8,11 +8,11 @@ jest.mock("@/lib/db/prisma", () => ({
       findUnique: jest.fn(),
     },
     jobListing: {
-      findMany: jest.fn(),
       update: jest.fn(),
       updateMany: jest.fn(),
     },
     $executeRaw: jest.fn(),
+    $queryRaw: jest.fn(),
   },
 }));
 
@@ -54,7 +54,10 @@ jest.mock("@/lib/ai/vector-service", () => ({
 import { prisma } from "@/lib/db/prisma";
 import { runClassificationWorker } from "@/lib/workers/classification-worker";
 
-const mockFindMany = prisma.jobListing.findMany as jest.Mock;
+const mockFindMany = prisma.$queryRaw as jest.Mock;
+const sqlOf = (call: unknown[]) => (call[0] as string[]).join("?");
+const ORDER_BY =
+  'ORDER BY COALESCE("postedAt", "createdAt") DESC, "createdAt" DESC, "id" ASC';
 const mockSystemConfigFindUnique = prisma.systemConfig.findUnique as jest.Mock;
 
 describe("ClassificationWorker Queue Priority & Continuous Drain (APC-24 / APC-39 US-1)", () => {
@@ -63,21 +66,16 @@ describe("ClassificationWorker Queue Priority & Continuous Drain (APC-24 / APC-3
     mockSystemConfigFindUnique.mockResolvedValue(null);
   });
 
-  it("fetches pending jobs ordered by recency descending (createdAt: 'desc')", async () => {
+  it("fetches pending jobs ordered by effective date (COALESCE(postedAt, createdAt)) descending", async () => {
     mockFindMany.mockResolvedValue([]);
 
     await runClassificationWorker();
 
     expect(mockFindMany).toHaveBeenCalledTimes(1);
-    expect(mockFindMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          isFullDescriptionFetched: true,
-          classificationStatus: "PENDING",
-        }),
-        orderBy: { createdAt: "desc" },
-      }),
-    );
+    const sql = sqlOf(mockFindMany.mock.calls[0]);
+    expect(sql).toContain('"isFullDescriptionFetched" = true');
+    expect(sql).toContain(`"classificationStatus" = 'PENDING'`);
+    expect(sql).toContain(ORDER_BY);
   });
 
   it("prioritizes newly created jobs before older jobs across multiple continuous drain batches", async () => {
@@ -106,18 +104,8 @@ describe("ClassificationWorker Queue Priority & Continuous Drain (APC-24 / APC-3
     const result = await runClassificationWorker();
 
     expect(mockFindMany).toHaveBeenCalledTimes(3);
-    expect(mockFindMany).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({
-        orderBy: { createdAt: "desc" },
-      }),
-    );
-    expect(mockFindMany).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        orderBy: { createdAt: "desc" },
-      }),
-    );
+    expect(sqlOf(mockFindMany.mock.calls[0])).toContain(ORDER_BY);
+    expect(sqlOf(mockFindMany.mock.calls[1])).toContain(ORDER_BY);
     expect(result.processed).toBe(2);
     expect(result.skippedBlocked).toBe(false);
   });

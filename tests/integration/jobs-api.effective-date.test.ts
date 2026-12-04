@@ -209,8 +209,13 @@ describe("GET /api/jobs — effective-date window, cap and ordering (APC-53 Phas
     const embedding = JSON.parse(makeVector(0.9)) as number[];
     const ranked = await getJobsWithSimilarity(embedding, null, 300);
     const fallback = await getJobsWithSimilarity(null, null, 300);
-    expect(ranked.length).toBeLessThanOrEqual(300);
-    expect(fallback.length).toBeLessThanOrEqual(300);
+    // Independent SQL oracle: with no cutoff every COMPLETED listing is eligible.
+    const [{ n }] = await prisma.$queryRawUnsafe<{ n: number }[]>(
+      `SELECT COUNT(*)::int AS n FROM "JobListing" WHERE "classificationStatus" = 'COMPLETED'`,
+    );
+    const expected = Math.min(300, n);
+    expect(ranked).toHaveLength(expected);
+    expect(fallback).toHaveLength(expected);
     // No cutoff: the 400-day-old fixture ranks identically (similarity 100) so it is eligible
     // on the ranked path; on the fallback path eligibility depends on being in the newest 300.
     const rankedIds = ranked.map((r) => r.id);

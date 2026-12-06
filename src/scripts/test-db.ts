@@ -90,7 +90,14 @@ async function run(command: Command): Promise<void> {
       await prepareTestDatabase(url);
       return;
     case "reset":
-      await removeTestDatabase();
+      if (isManagedTestDb(process.env)) {
+        await removeTestDatabase();
+      } else {
+        console.log(
+          "No container is managed in this mode (CI or TEST_DATABASE_URL is set); " +
+            "skipping removal, preparing/verifying the external test database.",
+        );
+      }
       await prepareTestDatabase(url);
       return;
     case "down":

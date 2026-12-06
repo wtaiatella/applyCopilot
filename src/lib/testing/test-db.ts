@@ -12,6 +12,16 @@
  * - Error messages name database, host and port, never user or password.
  */
 
+import { spawn } from "node:child_process";
+import net from "node:net";
+import path from "node:path";
+
+/**
+ * Environment shape accepted by this module. Deliberately not
+ * NodeJS.ProcessEnv, which Next augments with a required NODE_ENV.
+ */
+export type TestEnv = Readonly<Record<string, string | undefined>>;
+
 export const TEST_DB_DEFAULT_URL =
   "postgresql://postgres:postgres@127.0.0.1:5434/applycopilot_test";
 
@@ -35,6 +45,19 @@ const FORBIDDEN_PORTS: ReadonlySet<string> = new Set(["5432", "5433"]);
  * a connection escape the validated host/port/db.
  */
 const ALLOWED_QUERY_PARAMS: ReadonlySet<string> = new Set(["schema", "sslmode"]);
+const ALLOWED_PROTOCOLS: ReadonlySet<string> = new Set([
+  "postgres:",
+  "postgresql:",
+]);
+const SCHEMA_PATTERN = /^[a-z0-9_]+$/;
+const ALLOWED_SSLMODES: ReadonlySet<string> = new Set([
+  "disable",
+  "allow",
+  "prefer",
+  "require",
+  "verify-ca",
+  "verify-full",
+]);
 
 export interface TestDatabaseTarget {
   name: string;
@@ -75,6 +98,9 @@ export function assertSafeTestDatabaseUrl(
   } catch {
     return refuse({}, "test database URL could not be parsed");
   }
+  if (!ALLOWED_PROTOCOLS.has(parsed.protocol)) {
+    refuse({}, "URL scheme must be postgres: or postgresql:");
+  }
   // URL.hostname keeps IPv6 brackets ("[::1]"); normalize.
   const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
   const port = parsed.port || DEFAULT_PG_PORT; // unspecified port == default 5432
@@ -93,6 +119,17 @@ export function assertSafeTestDatabaseUrl(
       refuse(target, `query parameter "${key}" is duplicated`);
     }
     seen.add(key);
+  }
+  const schema = parsed.searchParams.get("schema");
+  if (schema !== null && !SCHEMA_PATTERN.test(schema)) {
+    refuse(target, `query parameter "schema" must match ^[a-z0-9_]+$`);
+  }
+  const sslmode = parsed.searchParams.get("sslmode");
+  if (sslmode !== null && !ALLOWED_SSLMODES.has(sslmode)) {
+    refuse(
+      target,
+      `query parameter "sslmode" must be one of disable, allow, prefer, require, verify-ca, verify-full`,
+    );
   }
   if (parsed.hash) {
     refuse(target, "URL fragment is not allowed");
@@ -125,7 +162,7 @@ export function assertSafeTestDatabaseUrl(
  * (non-blank), else the default container URL. Validated with the guard and
  * returned unchanged, so it is idempotent. `DATABASE_URL` is never consulted.
  */
-export function resolveTestDatabaseUrl(env: NodeJS.ProcessEnv): string {
+export function resolveTestDatabaseUrl(env: TestEnv): string {
   const explicit = env.TEST_DATABASE_URL?.trim();
   const url = explicit ? explicit : TEST_DB_DEFAULT_URL;
   assertSafeTestDatabaseUrl(url);
@@ -140,10 +177,6 @@ export function resolveTestDatabaseUrl(env: NodeJS.ProcessEnv): string {
 // next prepare removes it (stale cleanup is project-wide). The standalone CLI
 // (src/scripts/test-db.ts) owns SIGINT/SIGTERM handling.
 // ---------------------------------------------------------------------------
-
-import { spawn } from "node:child_process";
-import net from "node:net";
-import path from "node:path";
 
 export const TEST_DB_COMPOSE_PROJECT = "applycopilot-test-db";
 export const TEST_DB_CONTAINER_NAME = "applycopilot-test-db";
@@ -163,7 +196,7 @@ export interface CommandResult {
 }
 
 export interface CommandOptions {
-  env?: NodeJS.ProcessEnv;
+  env?: TestEnv;
   cwd?: string;
   timeoutMs?: number;
 }
@@ -187,7 +220,7 @@ export type ReachabilityProbe = (
 export interface TestDbLifecycleDeps {
   runner: CommandRunner;
   probe: ReachabilityProbe;
-  env: NodeJS.ProcessEnv;
+  env: TestEnv;
   cwd: string;
   /** Output sink for banner and cleanup diagnostics. */
   log: (message: string) => void;
@@ -207,7 +240,7 @@ export const defaultCommandRunner: CommandRunner = {
         resolve(result);
       };
       const child = spawn(command, [...args], {
-        env: options.env ?? process.env,
+        env: (options.env ?? process.env) as NodeJS.ProcessEnv,
         cwd: options.cwd,
         shell: false,
         stdio: ["ignore", "pipe", "pipe"],
@@ -262,7 +295,7 @@ function defaultDeps(): TestDbLifecycleDeps {
  * supplies its own `TEST_DATABASE_URL`. A set `DATABASE_URL` is deliberately
  * ignored: it is the dev database and never selects the test target.
  */
-export function isManagedTestDb(env: NodeJS.ProcessEnv): boolean {
+export function isManagedTestDb(env: TestEnv): boolean {
   if (env.CI === "true" || env.CI === "1") return false;
   return !env.TEST_DATABASE_URL?.trim();
 }
@@ -512,7 +545,7 @@ async function removeManaged(deps: TestDbLifecycleDeps): Promise<void> {
   );
   if (down.code !== 0) {
     throw new Error(
-      `docker compose down -v failed (exit ${down.code}).\n${redact(down.stderr, deps.env.TEST_DATABASE_URL ?? TEST_DB_DEFAULT_URL)}`,
+      `docker compose down -v failed (exit ${down.code}).\n${down.stderr.trim()}`,
     );
   }
   deps.log("Test DB container removed");

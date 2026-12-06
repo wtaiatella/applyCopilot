@@ -13,6 +13,7 @@ import {
   type CommandResult,
   type CommandRunner,
   type TestDbLifecycleDeps,
+  type TestEnv,
 } from "@/lib/testing/test-db";
 
 const SECRET_URL =
@@ -59,7 +60,7 @@ const isSeed = (c: Call) =>
 function makeDeps(
   handler?: Handler,
   opts: {
-    env?: NodeJS.ProcessEnv;
+    env?: TestEnv;
     reachable?: boolean;
   } = {},
 ) {
@@ -181,6 +182,57 @@ describe("assertSafeTestDatabaseUrl", () => {
     expect(msg).toMatch(/Unsafe test database refused/);
     expect(msg).toContain(`"${key}"`);
     expect(msg).not.toMatch(/topsecret|var\/run|10\.0\.0\.5|applycopilot"/);
+  });
+
+  it.each(["http", "mysql", "ftp"])("refuses scheme %s", (scheme) => {
+    expect(() =>
+      assertSafeTestDatabaseUrl(`${scheme}://u:p@127.0.0.1:5434/x_test`),
+    ).toThrow(/scheme must be postgres/);
+  });
+
+  it("accepts the postgres: scheme", () => {
+    expect(
+      assertSafeTestDatabaseUrl("postgres://u:p@127.0.0.1:5434/x_test").name,
+    ).toBe("x_test");
+  });
+
+  it.each(["Public", "a-b", "a%20b", "pub;lic"])(
+    "refuses schema value %s without echoing it",
+    (value) => {
+      const url = `postgresql://u:p@127.0.0.1:5434/x_test?schema=${value}`;
+      let msg = "";
+      try {
+        assertSafeTestDatabaseUrl(url);
+      } catch (e) {
+        msg = (e as Error).message;
+      }
+      expect(msg).toMatch(/"schema" must match/);
+      expect(msg).not.toContain(value);
+    },
+  );
+
+  it.each(["disable", "allow", "prefer", "require", "verify-ca", "verify-full"])(
+    "accepts sslmode %s",
+    (mode) => {
+      expect(
+        assertSafeTestDatabaseUrl(
+          `postgresql://u:p@127.0.0.1:5434/x_test?sslmode=${mode}`,
+        ).name,
+      ).toBe("x_test");
+    },
+  );
+
+  it("refuses an unknown sslmode without echoing it", () => {
+    let msg = "";
+    try {
+      assertSafeTestDatabaseUrl(
+        "postgresql://u:p@127.0.0.1:5434/x_test?sslmode=weirdmode",
+      );
+    } catch (e) {
+      msg = (e as Error).message;
+    }
+    expect(msg).toMatch(/"sslmode" must be one of/);
+    expect(msg).not.toContain("weirdmode");
   });
 
   it("refuses a URL fragment", () => {
@@ -333,7 +385,7 @@ describe("prepareTestDatabase lifecycle", () => {
     );
     await expect(
       prepareTestDatabase(TEST_DB_DEFAULT_URL, deps),
-    ).rejects.toThrow(/Docker is required.*No fallback database is used/s);
+    ).rejects.toThrow(/Docker is required[\s\S]*No fallback database is used/);
     expect(calls).toHaveLength(1);
     expect(deps.probe).not.toHaveBeenCalled();
   });
@@ -410,7 +462,7 @@ describe("prepareTestDatabase lifecycle", () => {
     });
     await expect(
       prepareTestDatabase(TEST_DB_DEFAULT_URL, deps),
-    ).rejects.toThrow(/TEST_DATABASE_URL is set \/ CI mode.*not managed/s);
+    ).rejects.toThrow(/TEST_DATABASE_URL is set \/ CI mode[\s\S]*not managed/);
   });
 
   it("redacts raw and decoded password and username from migrate output", async () => {

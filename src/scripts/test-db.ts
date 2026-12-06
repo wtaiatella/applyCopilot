@@ -14,6 +14,7 @@ import {
   defaultCommandRunner,
   isManagedTestDb,
   prepareTestDatabase,
+  removeTestDatabase,
   resolveTestDatabaseUrl,
   teardownTestDatabase,
 } from "../lib/testing/test-db";
@@ -23,13 +24,15 @@ export const USAGE = `Usage: tsx src/scripts/test-db.ts <command>
 Commands:
   prepare  Guard, start the test DB container, run migrations and seed.
            The container is LEFT RUNNING on success.
-  reset    Tear the container down (down -v), then prepare.
+  reset    Remove the container (down -v), then prepare.
   down     Remove the test DB container and its volumes.
+           (Both ignore TEST_DB_KEEP. No-op, with a message, in CI/external mode.)
   check    Guard, Docker availability and container health only
            (no migrate, no seed).
 
 Target: TEST_DATABASE_URL, else the built-in default (127.0.0.1:5434).
-DATABASE_URL is never used. Set TEST_DB_KEEP=1 to skip teardown.`;
+DATABASE_URL is never used. TEST_DB_KEEP=1 skips only AUTOMATIC teardown
+(Jest globalTeardown, failed prepare, signals), not explicit down/reset.`;
 
 const COMMANDS = ["prepare", "reset", "down", "check"] as const;
 type Command = (typeof COMMANDS)[number];
@@ -87,11 +90,11 @@ async function run(command: Command): Promise<void> {
       await prepareTestDatabase(url);
       return;
     case "reset":
-      await teardownTestDatabase();
+      await removeTestDatabase();
       await prepareTestDatabase(url);
       return;
     case "down":
-      await teardownTestDatabase();
+      await removeTestDatabase();
       return;
     case "check":
       await check(url);

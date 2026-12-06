@@ -7,6 +7,7 @@ import {
   assertSafeTestDatabaseUrl,
   isManagedTestDb,
   prepareTestDatabase,
+  removeTestDatabase,
   resolveTestDatabaseUrl,
   teardownTestDatabase,
   type CommandResult,
@@ -164,6 +165,58 @@ describe("assertSafeTestDatabaseUrl", () => {
     );
   });
 
+  it.each([
+    ["host", "?host=/var/run/postgresql"],
+    ["port", "?port=5432"],
+    ["hostaddr", "?hostaddr=10.0.0.5"],
+    ["database", "?database=applycopilot"],
+  ])("refuses query param %s that overrides the authority", (key, qs) => {
+    const url = `postgresql://u:topsecret@127.0.0.1:5434/x_test${qs}`;
+    let msg = "";
+    try {
+      assertSafeTestDatabaseUrl(url);
+    } catch (e) {
+      msg = (e as Error).message;
+    }
+    expect(msg).toMatch(/Unsafe test database refused/);
+    expect(msg).toContain(`"${key}"`);
+    expect(msg).not.toMatch(/topsecret|var\/run|10\.0\.0\.5|applycopilot"/);
+  });
+
+  it("refuses a URL fragment", () => {
+    expect(() =>
+      assertSafeTestDatabaseUrl("postgresql://u:p@127.0.0.1:5434/x_test#frag"),
+    ).toThrow(/fragment/);
+  });
+
+  it("refuses a duplicated allowed param", () => {
+    expect(() =>
+      assertSafeTestDatabaseUrl(
+        "postgresql://u:p@127.0.0.1:5434/x_test?schema=a&schema=b",
+      ),
+    ).toThrow(/duplicated/);
+  });
+
+  it("accepts allowed params schema and sslmode", () => {
+    expect(
+      assertSafeTestDatabaseUrl(
+        "postgresql://u:p@127.0.0.1:5434/x_test?schema=public&sslmode=disable",
+      ).name,
+    ).toBe("x_test");
+  });
+
+  it("refuses port 5433 (LiteLLM Postgres)", () => {
+    expect(() =>
+      assertSafeTestDatabaseUrl("postgresql://u:p@127.0.0.1:5433/x_test"),
+    ).toThrow(/5433/);
+  });
+
+  it("fails closed on a malformed percent escape in the db name", () => {
+    expect(() =>
+      assertSafeTestDatabaseUrl("postgresql://u:s3cretpw@127.0.0.1:5434/x_%zz"),
+    ).toThrow(/could not be parsed/);
+  });
+
   it.each([undefined, "", "   "])("refuses missing URL %p", (value) => {
     expect(() => assertSafeTestDatabaseUrl(value)).toThrow(
       /empty or undefined/,
@@ -234,6 +287,14 @@ describe("isManagedTestDb", () => {
   });
   it("is not managed in CI", () => {
     expect(isManagedTestDb({ CI: "true" })).toBe(false);
+  });
+  it("is not managed with CI=1", () => {
+    expect(isManagedTestDb({ CI: "1" })).toBe(false);
+  });
+  it("ignores a set DATABASE_URL", () => {
+    expect(
+      isManagedTestDb({ DATABASE_URL: "postgresql://u:p@h:5432/applycopilot" }),
+    ).toBe(true);
   });
   it("is not managed with an explicit TEST_DATABASE_URL", () => {
     expect(isManagedTestDb({ TEST_DATABASE_URL: TEST_DB_DEFAULT_URL })).toBe(
@@ -319,6 +380,49 @@ describe("prepareTestDatabase lifecycle", () => {
     await teardownTestDatabase(deps);
     expect(calls).toHaveLength(0);
     expect(logs.join("\n")).toMatch(/kept \(TEST_DB_KEEP=1\)/);
+  });
+
+  it.each(["down", "reset"])(
+    "explicit %s (removeTestDatabase) runs down -v even with TEST_DB_KEEP=1",
+    async () => {
+      const { deps, calls } = makeDeps(undefined, {
+        env: { TEST_DB_KEEP: "1" },
+      });
+      await removeTestDatabase(deps);
+      expect(calls).toHaveLength(1);
+      expect(isDown(calls[0])).toBe(true);
+    },
+  );
+
+  it("explicit removal in unmanaged mode does nothing but says so", async () => {
+    const { deps, calls, logs } = makeDeps(undefined, {
+      env: { CI: "true" },
+    });
+    await removeTestDatabase(deps);
+    expect(calls).toHaveLength(0);
+    expect(logs.join("\n")).toMatch(/Nothing removed.*not managed/);
+  });
+
+  it("unreachable in unmanaged mode includes the external-mode hint", async () => {
+    const { deps } = makeDeps(undefined, {
+      env: { TEST_DATABASE_URL: TEST_DB_DEFAULT_URL },
+      reachable: false,
+    });
+    await expect(
+      prepareTestDatabase(TEST_DB_DEFAULT_URL, deps),
+    ).rejects.toThrow(/TEST_DATABASE_URL is set \/ CI mode.*not managed/s);
+  });
+
+  it("redacts raw and decoded password and username from migrate output", async () => {
+    const url = "postgresql://us%40er:p%40ss@127.0.0.1:5434/x_test";
+    const { deps } = makeDeps(
+      (c) => (isMigrate(c) ? fail("denied us%40er us@er p%40ss p@ss") : ok()),
+      { env: { CI: "true" } },
+    );
+    const err = (await prepareTestDatabase(url, deps).catch(
+      (e: Error) => e,
+    )) as Error;
+    expect(err.message).not.toMatch(/us%40er|us@er|p%40ss|p@ss/);
   });
 
   it("teardown runs down -v when managed", async () => {

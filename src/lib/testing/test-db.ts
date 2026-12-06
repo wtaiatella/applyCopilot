@@ -25,8 +25,16 @@ const LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
   "127.0.0.1",
   "::1",
 ]);
-/** Local dev/prod Postgres port; the test server must never use it. */
-const FORBIDDEN_PORT = "5432";
+/** Default Postgres port, assumed when the URL has none. */
+const DEFAULT_PG_PORT = "5432";
+/** 5432 = local dev/prod Postgres, 5433 = LiteLLM Postgres; never the test server. */
+const FORBIDDEN_PORTS: ReadonlySet<string> = new Set(["5432", "5433"]);
+/**
+ * Query params allowed on the URL. Anything else (host, port, hostaddr,
+ * database, ...) is applied by pg/Prisma OVER the URL authority and would let
+ * a connection escape the validated host/port/db.
+ */
+const ALLOWED_QUERY_PARAMS: ReadonlySet<string> = new Set(["schema", "sslmode"]);
 
 export interface TestDatabaseTarget {
   name: string;
@@ -61,11 +69,34 @@ export function assertSafeTestDatabaseUrl(
     return refuse({}, "test database URL could not be parsed");
   }
 
-  const name = decodeURIComponent(parsed.pathname.replace(/^\//, ""));
+  let name: string;
+  try {
+    name = decodeURIComponent(parsed.pathname.replace(/^\//, ""));
+  } catch {
+    return refuse({}, "test database URL could not be parsed");
+  }
   // URL.hostname keeps IPv6 brackets ("[::1]"); normalize.
   const host = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  const port = parsed.port || FORBIDDEN_PORT; // unspecified port == default 5432
+  const port = parsed.port || DEFAULT_PG_PORT; // unspecified port == default 5432
   const target = { name, host, port };
+
+  // Names the offending param KEY only, never its value.
+  const seen = new Set<string>();
+  for (const key of parsed.searchParams.keys()) {
+    if (!ALLOWED_QUERY_PARAMS.has(key)) {
+      refuse(
+        target,
+        `query parameter "${key}" is not allowed (only schema and sslmode); it could override host, port or database`,
+      );
+    }
+    if (seen.has(key)) {
+      refuse(target, `query parameter "${key}" is duplicated`);
+    }
+    seen.add(key);
+  }
+  if (parsed.hash) {
+    refuse(target, "URL fragment is not allowed");
+  }
 
   if (!name) {
     refuse(target, "URL has no database name");
@@ -79,10 +110,10 @@ export function assertSafeTestDatabaseUrl(
   if (!LOOPBACK_HOSTS.has(host)) {
     refuse(target, "host must be loopback (localhost, 127.0.0.1, ::1)");
   }
-  if (port === FORBIDDEN_PORT) {
+  if (FORBIDDEN_PORTS.has(port)) {
     refuse(
       target,
-      "port 5432 is the local dev/prod Postgres; the test database must use a separate server",
+      `port ${port} is a local Postgres (5432 dev/prod, 5433 LiteLLM); the test database must use a separate server`,
     );
   }
 
@@ -227,11 +258,12 @@ function defaultDeps(): TestDbLifecycleDeps {
 
 /**
  * Managed mode = this module owns the Docker container. Off in CI
- * (`CI=true`, the service container is provided) and when the caller supplies
- * its own `TEST_DATABASE_URL`.
+ * (`CI=true` or `CI=1`, the service container is provided) and when the caller
+ * supplies its own `TEST_DATABASE_URL`. A set `DATABASE_URL` is deliberately
+ * ignored: it is the dev database and never selects the test target.
  */
 export function isManagedTestDb(env: NodeJS.ProcessEnv): boolean {
-  if (env.CI === "true") return false;
+  if (env.CI === "true" || env.CI === "1") return false;
   return !env.TEST_DATABASE_URL?.trim();
 }
 
@@ -246,12 +278,26 @@ function composeArgs(deps: TestDbLifecycleDeps, ...rest: string[]): string[] {
   ];
 }
 
-/** Strip the URL and its password from text before it is shown. */
+/** Strip the URL, its password and its username from text before it is shown. */
 function redact(text: string, url: string): string {
   let out = text.split(url).join("<test-database-url>");
   try {
-    const { password } = new URL(url);
-    if (password) out = out.split(decodeURIComponent(password)).join("***");
+    const { password, username } = new URL(url);
+    // Raw (as written, possibly percent-encoded) and decoded forms.
+    const secrets = new Set<string>();
+    for (const raw of [password, username]) {
+      if (!raw) continue;
+      secrets.add(raw);
+      try {
+        secrets.add(decodeURIComponent(raw));
+      } catch {
+        // malformed escape: the raw form is still stripped
+      }
+    }
+    // Longest first so a secret containing another is fully removed.
+    for (const secret of [...secrets].sort((a, b) => b.length - a.length)) {
+      out = out.split(secret).join("***");
+    }
   } catch {
     // unparsable URL was already rejected by the guard
   }
@@ -260,6 +306,7 @@ function redact(text: string, url: string): string {
 
 const NO_FALLBACK = "No fallback database is used.";
 
+/** Never throws; a non-zero exit is ignored (nothing to clean is normal). */
 async function bestEffortCleanup(deps: TestDbLifecycleDeps): Promise<void> {
   // Project-wide compose cleanup plus the fixed container name, which could
   // clash with a same-named container from another compose project.
@@ -278,6 +325,7 @@ async function bestEffortCleanup(deps: TestDbLifecycleDeps): Promise<void> {
 async function startManagedContainer(
   deps: TestDbLifecycleDeps,
   target: TestDatabaseTarget,
+  url: string,
 ): Promise<void> {
   const info = await deps.runner.run("docker", ["info"], {
     env: deps.env,
@@ -288,7 +336,7 @@ async function startManagedContainer(
     throw new Error(
       `Docker is required for integration tests but is missing or not running. ` +
         `Install/start Docker (Compose v2) and retry. ${NO_FALLBACK}\n` +
-        info.stderr.trim(),
+        redact(info.stderr, url),
     );
   }
 
@@ -308,7 +356,7 @@ async function startManagedContainer(
   );
   if (up.code === 0) return;
 
-  const composeError = `${up.stderr}\n${up.stdout}`.trim();
+  const composeError = redact(`${up.stderr}\n${up.stdout}`, url);
   const portConflict =
     /port is already allocated|address already in use|bind for/i.test(
       composeError,
@@ -320,15 +368,9 @@ async function startManagedContainer(
       composeArgs(deps, "logs", "--tail", String(LOG_TAIL_LINES)),
       { env: deps.env, cwd: deps.cwd, timeoutMs: 30_000 },
     );
-    logTail = `${logs.stdout}\n${logs.stderr}`.trim();
+    logTail = redact(`${logs.stdout}\n${logs.stderr}`, url);
   }
-  try {
-    await bestEffortCleanup(deps);
-  } catch (cleanupError) {
-    deps.log(
-      `Test DB cleanup after failed start also failed: ${String(cleanupError)}`,
-    );
-  }
+  await bestEffortCleanup(deps);
 
   if (portConflict) {
     throw new Error(
@@ -359,7 +401,7 @@ export async function prepareTestDatabase(
   const started = Date.now();
 
   if (managed) {
-    await startManagedContainer(deps, target);
+    await startManagedContainer(deps, target, url);
   }
 
   try {
@@ -371,7 +413,12 @@ export async function prepareTestDatabase(
     if (!reachable) {
       throw new Error(
         `Test database unreachable at ${target.host}:${target.port} ` +
-          `(db "${target.name}", ${REACHABILITY_TIMEOUT_MS / 1000}s timeout). ${NO_FALLBACK}`,
+          `(db "${target.name}", ${REACHABILITY_TIMEOUT_MS / 1000}s timeout). ` +
+          (managed
+            ? ""
+            : `TEST_DATABASE_URL is set / CI mode: the container is not managed; ` +
+              `start your test database or unset TEST_DATABASE_URL. `) +
+          NO_FALLBACK,
       );
     }
 
@@ -418,8 +465,9 @@ export async function prepareTestDatabase(
 }
 
 /**
- * Remove the managed container and its volumes. No-op in CI mode or with an
- * externally provided TEST_DATABASE_URL; skipped when TEST_DB_KEEP=1.
+ * Automatic teardown (Jest globalTeardown, prepare failure, signal handler).
+ * No-op in CI mode or with an externally provided TEST_DATABASE_URL; skipped
+ * when TEST_DB_KEEP=1. Explicit removal ignoring KEEP: removeTestDatabase().
  */
 export async function teardownTestDatabase(
   overrides: Partial<TestDbLifecycleDeps> = {},
@@ -430,6 +478,29 @@ export async function teardownTestDatabase(
     deps.log("Test DB container kept (TEST_DB_KEEP=1)");
     return;
   }
+  await removeManaged(deps);
+}
+
+/**
+ * Explicit removal (CLI `down` / `reset`): removes the managed container and
+ * volumes REGARDLESS of TEST_DB_KEEP. In unmanaged mode it does nothing and
+ * says so.
+ */
+export async function removeTestDatabase(
+  overrides: Partial<TestDbLifecycleDeps> = {},
+): Promise<void> {
+  const deps: TestDbLifecycleDeps = { ...defaultDeps(), ...overrides };
+  if (!isManagedTestDb(deps.env)) {
+    deps.log(
+      "Nothing removed: CI mode or TEST_DATABASE_URL is set, so the test " +
+        "database container is not managed here.",
+    );
+    return;
+  }
+  await removeManaged(deps);
+}
+
+async function removeManaged(deps: TestDbLifecycleDeps): Promise<void> {
   const down = await deps.runner.run(
     "docker",
     composeArgs(deps, "down", "-v"),
@@ -441,7 +512,7 @@ export async function teardownTestDatabase(
   );
   if (down.code !== 0) {
     throw new Error(
-      `docker compose down -v failed (exit ${down.code}).\n${down.stderr.trim()}`,
+      `docker compose down -v failed (exit ${down.code}).\n${redact(down.stderr, deps.env.TEST_DATABASE_URL ?? TEST_DB_DEFAULT_URL)}`,
     );
   }
   deps.log("Test DB container removed");

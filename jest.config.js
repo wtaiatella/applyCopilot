@@ -27,6 +27,8 @@ const unitProject = {
     "<rootDir>/tests/*.test.{js,jsx,ts,tsx}",
     "<rootDir>/tests/unit/**/*.test.{js,jsx,ts,tsx}",
   ],
+  // Poison DB env so unit tests can never reach a real database (FR-10).
+  setupFiles: ["<rootDir>/tests/setup/unit-no-db-env.ts"],
 };
 
 // globalSetup/globalTeardown modules use relative imports (no `@/` alias).

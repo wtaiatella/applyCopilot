@@ -1,0 +1,447 @@
+/**
+ * APC-57 T005: unit tests for src/lib/testing/test-db.ts.
+ * DB-free and Docker-free: a fake CommandRunner and probe are injected.
+ */
+import {
+  TEST_DB_DEFAULT_URL,
+  assertSafeTestDatabaseUrl,
+  isManagedTestDb,
+  prepareTestDatabase,
+  resolveTestDatabaseUrl,
+  teardownTestDatabase,
+  type CommandResult,
+  type CommandRunner,
+  type TestDbLifecycleDeps,
+} from "@/lib/testing/test-db";
+
+const SECRET_URL =
+  "postgresql://secretuser:s3cretpw@127.0.0.1:5434/applycopilot_test";
+
+type Call = { command: string; args: string[] };
+type Handler = (call: Call) => CommandResult | Promise<CommandResult>;
+
+const ok = (stdout = ""): CommandResult => ({ code: 0, stdout, stderr: "" });
+const fail = (stderr: string, code = 1): CommandResult => ({
+  code,
+  stdout: "",
+  stderr,
+});
+
+function makeRunner(handler: Handler = () => ok()) {
+  const calls: Call[] = [];
+  const runner: CommandRunner = {
+    async run(command, args) {
+      const call = { command, args: [...args] };
+      calls.push(call);
+      return handler(call);
+    },
+  };
+  return { runner, calls };
+}
+
+const isCompose = (c: Call, verb: string) =>
+  c.command === "docker" && c.args[0] === "compose" && c.args.includes(verb);
+const isDown = (c: Call) => isCompose(c, "down") && c.args.includes("-v");
+const isUp = (c: Call) => isCompose(c, "up");
+const isRmF = (c: Call) =>
+  c.command === "docker" &&
+  c.args[0] === "rm" &&
+  c.args[1] === "-f" &&
+  c.args[2] === "applycopilot-test-db";
+const isMigrate = (c: Call) =>
+  c.command === "npx" && c.args.join(" ") === "prisma migrate deploy";
+const isSeed = (c: Call) =>
+  c.command === "npx" &&
+  c.args[0] === "tsx" &&
+  /seed\.test\.ts/.test(c.args[1]);
+
+function makeDeps(
+  handler?: Handler,
+  opts: {
+    env?: NodeJS.ProcessEnv;
+    reachable?: boolean;
+  } = {},
+) {
+  const { runner, calls } = makeRunner(handler);
+  const logs: string[] = [];
+  const probe = jest.fn(async () => opts.reachable ?? true);
+  const deps: Partial<TestDbLifecycleDeps> = {
+    runner,
+    probe,
+    env: opts.env ?? {},
+    cwd: "/fake/cwd",
+    log: (m) => logs.push(m),
+  };
+  return { deps, calls, logs, probe };
+}
+
+describe("resolveTestDatabaseUrl", () => {
+  it("returns the default when TEST_DATABASE_URL is unset", () => {
+    expect(resolveTestDatabaseUrl({})).toBe(TEST_DB_DEFAULT_URL);
+  });
+
+  it("returns the TEST_DATABASE_URL override", () => {
+    const custom = "postgresql://u:p@localhost:5440/other_test";
+    expect(resolveTestDatabaseUrl({ TEST_DATABASE_URL: custom })).toBe(custom);
+  });
+
+  it("is idempotent", () => {
+    const first = resolveTestDatabaseUrl({});
+    const second = resolveTestDatabaseUrl({ TEST_DATABASE_URL: first });
+    expect(second).toBe(first);
+  });
+
+  it("ignores the dev DATABASE_URL", () => {
+    const env = {
+      DATABASE_URL: "postgresql://u:p@localhost:5432/applycopilot_dev",
+    };
+    expect(resolveTestDatabaseUrl(env)).toBe(TEST_DB_DEFAULT_URL);
+  });
+
+  it("refuses an unsafe TEST_DATABASE_URL instead of redirecting", () => {
+    expect(() =>
+      resolveTestDatabaseUrl({
+        TEST_DATABASE_URL: "postgresql://u:p@localhost:5432/applycopilot_dev",
+      }),
+    ).toThrow(/Unsafe test database refused/);
+  });
+});
+
+describe("assertSafeTestDatabaseUrl", () => {
+  it("accepts a _test database on 5434", () => {
+    expect(assertSafeTestDatabaseUrl(TEST_DB_DEFAULT_URL)).toEqual({
+      name: "applycopilot_test",
+      host: "127.0.0.1",
+      port: "5434",
+    });
+  });
+
+  it.each([
+    ["dev", "postgresql://u:p@localhost:5434/applycopilot_dev"],
+    ["prod", "postgresql://u:p@localhost:5434/applycopilot"],
+    ["dev on 5432", "postgresql://u:p@localhost:5432/applycopilot_dev"],
+    ["prod on 5432", "postgresql://u:p@localhost:5432/applycopilot"],
+  ])("refuses the %s database", (_label, url) => {
+    expect(() => assertSafeTestDatabaseUrl(url)).toThrow(
+      /Unsafe test database refused/,
+    );
+  });
+
+  it.each(["applycopilot", "applycopilot_dev"])(
+    "denies protected name %s",
+    (name) => {
+      expect(() =>
+        assertSafeTestDatabaseUrl(`postgresql://u:p@127.0.0.1:5434/${name}`),
+      ).toThrow(/Unsafe test database refused/);
+    },
+  );
+
+  it("refuses applycopilot_test on port 5432", () => {
+    expect(() =>
+      assertSafeTestDatabaseUrl(
+        "postgresql://u:p@127.0.0.1:5432/applycopilot_test",
+      ),
+    ).toThrow(/5432/);
+  });
+
+  it("refuses applycopilot_test with no port (defaults to 5432)", () => {
+    expect(() =>
+      assertSafeTestDatabaseUrl("postgresql://u:p@127.0.0.1/applycopilot_test"),
+    ).toThrow(/5432/);
+  });
+
+  it("refuses a non-loopback host", () => {
+    expect(() =>
+      assertSafeTestDatabaseUrl(
+        "postgresql://u:p@db.example.com:5434/applycopilot_test",
+      ),
+    ).toThrow(/loopback/);
+  });
+
+  it("refuses an unparsable URL", () => {
+    expect(() => assertSafeTestDatabaseUrl("not a url")).toThrow(
+      /could not be parsed/,
+    );
+  });
+
+  it.each([undefined, "", "   "])("refuses missing URL %p", (value) => {
+    expect(() => assertSafeTestDatabaseUrl(value)).toThrow(
+      /empty or undefined/,
+    );
+  });
+});
+
+describe("no credentials in error messages", () => {
+  const messageOf = (fn: () => unknown): string => {
+    try {
+      fn();
+    } catch (e) {
+      return (e as Error).message;
+    }
+    throw new Error("expected throw");
+  };
+
+  it.each([
+    [
+      "dev db",
+      "postgresql://secretuser:s3cretpw@127.0.0.1:5434/applycopilot_dev",
+    ],
+    [
+      "port 5432",
+      "postgresql://secretuser:s3cretpw@127.0.0.1:5432/applycopilot_test",
+    ],
+    [
+      "non-loopback",
+      "postgresql://secretuser:s3cretpw@db.example.com:5434/applycopilot_test",
+    ],
+    ["bad name", "postgresql://secretuser:s3cretpw@127.0.0.1:5434/Weird-Name"],
+    [
+      "unparsable",
+      "postgresql://secretuser:s3cretpw@[bad:5434/applycopilot_test",
+    ],
+  ])("guard error (%s) has no user or password", (_l, url) => {
+    const msg = messageOf(() => assertSafeTestDatabaseUrl(url));
+    expect(msg).not.toContain("secretuser");
+    expect(msg).not.toContain("s3cretpw");
+  });
+
+  it("lifecycle errors (unreachable, migrate failure) have no user or password", async () => {
+    const unreachable = makeDeps(undefined, {
+      env: { CI: "true" },
+      reachable: false,
+    });
+    const e1 = await prepareTestDatabase(SECRET_URL, unreachable.deps).catch(
+      (e: Error) => e,
+    );
+    expect((e1 as Error).message).not.toMatch(/secretuser|s3cretpw/);
+
+    const migrate = makeDeps(
+      (c) =>
+        isMigrate(c) ? fail(`auth failed for ${SECRET_URL} pw s3cretpw`) : ok(),
+      { env: { CI: "true" } },
+    );
+    const e2 = await prepareTestDatabase(SECRET_URL, migrate.deps).catch(
+      (e: Error) => e,
+    );
+    expect((e2 as Error).message).toMatch(/prisma migrate deploy failed/);
+    expect((e2 as Error).message).not.toMatch(/secretuser|s3cretpw/);
+  });
+});
+
+describe("isManagedTestDb", () => {
+  it("is managed by default", () => {
+    expect(isManagedTestDb({})).toBe(true);
+  });
+  it("is not managed in CI", () => {
+    expect(isManagedTestDb({ CI: "true" })).toBe(false);
+  });
+  it("is not managed with an explicit TEST_DATABASE_URL", () => {
+    expect(isManagedTestDb({ TEST_DATABASE_URL: TEST_DB_DEFAULT_URL })).toBe(
+      false,
+    );
+  });
+});
+
+describe("prepareTestDatabase lifecycle", () => {
+  it("happy path: stale cleanup (down -v, docker rm -f) runs before up, then migrate and seed", async () => {
+    const { deps, calls, logs } = makeDeps();
+    const target = await prepareTestDatabase(TEST_DB_DEFAULT_URL, deps);
+
+    expect(target.name).toBe("applycopilot_test");
+    const idxDown = calls.findIndex(isDown);
+    const idxRm = calls.findIndex(isRmF);
+    const idxUp = calls.findIndex(isUp);
+    const idxMigrate = calls.findIndex(isMigrate);
+    const idxSeed = calls.findIndex(isSeed);
+    expect(calls[0].args).toEqual(["info"]);
+    expect(idxDown).toBeGreaterThan(-1);
+    expect(idxRm).toBeGreaterThan(idxDown);
+    expect(idxUp).toBeGreaterThan(idxRm);
+    expect(idxMigrate).toBeGreaterThan(idxUp);
+    expect(idxSeed).toBeGreaterThan(idxMigrate);
+    expect(
+      logs.some((l) =>
+        l.startsWith("Test DB: applycopilot_test@127.0.0.1:5434"),
+      ),
+    ).toBe(true);
+  });
+
+  it("Docker missing: fails fast with clear message, nothing else runs", async () => {
+    const { deps, calls } = makeDeps((c) =>
+      c.args[0] === "info" ? fail("docker: command not found", -1) : ok(),
+    );
+    await expect(
+      prepareTestDatabase(TEST_DB_DEFAULT_URL, deps),
+    ).rejects.toThrow(/Docker is required.*No fallback database is used/s);
+    expect(calls).toHaveLength(1);
+    expect(deps.probe).not.toHaveBeenCalled();
+  });
+
+  it("unhealthy container: includes compose error and log tail, then cleans up", async () => {
+    const { deps, calls } = makeDeps((c) => {
+      if (isUp(c)) return fail("container applycopilot-test-db is unhealthy");
+      if (isCompose(c, "logs")) return ok("postgres: FATAL boot failure");
+      return ok();
+    });
+    await expect(
+      prepareTestDatabase(TEST_DB_DEFAULT_URL, deps),
+    ).rejects.toThrow(
+      /failed to start or is unhealthy[\s\S]*unhealthy[\s\S]*log tail[\s\S]*FATAL boot failure/,
+    );
+    expect(calls.filter(isDown).length).toBeGreaterThanOrEqual(2); // stale + post-failure
+    expect(deps.probe).not.toHaveBeenCalled();
+  });
+
+  it("port conflict: names the port and skips the log tail", async () => {
+    const { deps, calls } = makeDeps((c) =>
+      isUp(c)
+        ? fail("Bind for 127.0.0.1:5434 failed: port is already allocated")
+        : ok(),
+    );
+    await expect(
+      prepareTestDatabase(TEST_DB_DEFAULT_URL, deps),
+    ).rejects.toThrow(/port 5434 is in use/);
+    expect(calls.some((c) => isCompose(c, "logs"))).toBe(false);
+  });
+
+  it("unreachable: throws after up and tears the container down", async () => {
+    const { deps, calls } = makeDeps(undefined, { reachable: false });
+    await expect(
+      prepareTestDatabase(TEST_DB_DEFAULT_URL, deps),
+    ).rejects.toThrow(/unreachable at 127\.0\.0\.1:5434/);
+    expect(calls.some(isMigrate)).toBe(false);
+  });
+
+  it("TEST_DB_KEEP=1 skips teardown() but still logs", async () => {
+    const { deps, calls, logs } = makeDeps(undefined, {
+      env: { TEST_DB_KEEP: "1" },
+    });
+    await teardownTestDatabase(deps);
+    expect(calls).toHaveLength(0);
+    expect(logs.join("\n")).toMatch(/kept \(TEST_DB_KEEP=1\)/);
+  });
+
+  it("teardown runs down -v when managed", async () => {
+    const { deps, calls } = makeDeps();
+    await teardownTestDatabase(deps);
+    expect(calls).toHaveLength(1);
+    expect(isDown(calls[0])).toBe(true);
+  });
+
+  it("teardown throws when down -v fails", async () => {
+    const { deps } = makeDeps(() => fail("boom"));
+    await expect(teardownTestDatabase(deps)).rejects.toThrow(/down -v failed/);
+  });
+
+  it("CI mode skips all Docker commands in prepare and teardown", async () => {
+    const { deps, calls, probe } = makeDeps(undefined, { env: { CI: "true" } });
+    await prepareTestDatabase(TEST_DB_DEFAULT_URL, deps);
+    await teardownTestDatabase(deps);
+    expect(calls.some((c) => c.command === "docker")).toBe(false);
+    expect(calls.some(isMigrate)).toBe(true);
+    expect(calls.some(isSeed)).toBe(true);
+    expect(probe).toHaveBeenCalledTimes(1);
+  });
+
+  it("explicit TEST_DATABASE_URL (unmanaged) skips Docker commands", async () => {
+    const { deps, calls } = makeDeps(undefined, {
+      env: { TEST_DATABASE_URL: TEST_DB_DEFAULT_URL },
+    });
+    await prepareTestDatabase(TEST_DB_DEFAULT_URL, deps);
+    await teardownTestDatabase(deps);
+    expect(calls.some((c) => c.command === "docker")).toBe(false);
+  });
+
+  it("refuses an unsafe URL before running any command", async () => {
+    const { deps, calls } = makeDeps();
+    await expect(
+      prepareTestDatabase(
+        "postgresql://u:p@127.0.0.1:5432/applycopilot_dev",
+        deps,
+      ),
+    ).rejects.toThrow(/Unsafe test database refused/);
+    expect(calls).toHaveLength(0);
+  });
+});
+
+describe("failure-after-up cleanup", () => {
+  type Scenario = {
+    label: string;
+    reachable: boolean;
+    handler: Handler;
+    message: RegExp;
+  };
+  const scenarios: Scenario[] = [
+    {
+      label: "reachability",
+      reachable: false,
+      handler: () => ok(),
+      message: /unreachable at/,
+    },
+    {
+      label: "migrate",
+      reachable: true,
+      handler: (c) => (isMigrate(c) ? fail("migrate exploded", 2) : ok()),
+      message: /prisma migrate deploy failed[\s\S]*migrate exploded/,
+    },
+    {
+      label: "seed",
+      reachable: true,
+      handler: (c) => (isSeed(c) ? fail("seed exploded", 3) : ok()),
+      message: /test seed .* failed[\s\S]*seed exploded/,
+    },
+  ];
+
+  describe.each(scenarios)(
+    "$label failure",
+    ({ reachable, handler, message }) => {
+      it("runs down -v after up and rethrows the original error", async () => {
+        const { deps, calls } = makeDeps(handler, { reachable });
+        const err = await prepareTestDatabase(TEST_DB_DEFAULT_URL, deps).catch(
+          (e: Error) => e,
+        );
+        expect(err).toBeInstanceOf(Error);
+        expect((err as Error).message).toMatch(message);
+
+        const idxUp = calls.findIndex(isUp);
+        const downAfterUp = calls.findIndex((c, i) => i > idxUp && isDown(c));
+        expect(idxUp).toBeGreaterThan(-1);
+        expect(downAfterUp).toBeGreaterThan(idxUp);
+      });
+
+      it("does not mask the original error when cleanup throws", async () => {
+        let afterUp = false;
+        const { deps, logs } = makeDeps(
+          (c) => {
+            if (isUp(c)) afterUp = true;
+            if (afterUp && isDown(c)) return fail("cleanup exploded");
+            return handler(c);
+          },
+          { reachable },
+        );
+        const err = await prepareTestDatabase(TEST_DB_DEFAULT_URL, deps).catch(
+          (e: Error) => e,
+        );
+        expect((err as Error).message).toMatch(message);
+        expect((err as Error).message).not.toMatch(
+          /cleanup exploded|down -v failed/,
+        );
+        expect(logs.join("\n")).toMatch(
+          /cleanup after failed prepare also failed/,
+        );
+      });
+
+      it("TEST_DB_KEEP=1 skips the failure cleanup", async () => {
+        const { deps, calls } = makeDeps(handler, {
+          reachable,
+          env: { TEST_DB_KEEP: "1" },
+        });
+        await expect(
+          prepareTestDatabase(TEST_DB_DEFAULT_URL, deps),
+        ).rejects.toThrow(message);
+        const idxUp = calls.findIndex(isUp);
+        expect(calls.some((c, i) => i > idxUp && isDown(c))).toBe(false);
+      });
+    },
+  );
+});

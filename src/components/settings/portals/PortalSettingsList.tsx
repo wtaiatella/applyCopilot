@@ -266,7 +266,15 @@ export default function PortalSettingsList() {
         body: JSON.stringify(values),
       });
       if (!res.ok) {
-        throw new Error("Failed to save global configurations");
+        const body = (await res.json().catch(() => null)) as {
+          error?: string;
+          details?: { message?: string }[];
+        } | null;
+        const detail = body?.details?.[0]?.message ?? body?.error;
+        message.error(detail ?? "Failed to update configurations");
+        // Keep the previous persisted value in the form.
+        loadData();
+        return;
       }
       message.success("Global settings saved successfully!");
       loadData();
@@ -425,12 +433,12 @@ export default function PortalSettingsList() {
             </Form.Item>
 
             <Form.Item
-              label="Período de Descarte de Vagas (Dias)"
+              label="Job Retention Period (Days)"
               name="jobRetentionDays"
               rules={[{ required: true, message: "Required" }]}
-              tooltip="Vagas sem interação com mais de X dias são excluídas. Vagas favoritas, analisadas, em candidaturas ou currículos são sempre preservadas."
+              tooltip="Listings older than this many days are deleted. Age is measured from the publication date, or from the date the listing was collected when it has no publication date. Favorited, analyzed, applied-to, or CV-linked listings are always preserved."
             >
-              <InputNumber min={1} max={365} style={{ width: "100%" }} />
+              <InputNumber min={1} max={365} precision={0} style={{ width: "100%" }} />
             </Form.Item>
           </div>
 

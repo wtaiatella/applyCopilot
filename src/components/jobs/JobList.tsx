@@ -1,8 +1,22 @@
 "use client";
 
 import React, { useState, useEffect, useRef } from "react";
-import { Select, Button, Space, Typography, Spin, Alert, Empty } from "antd";
-import { RefreshCw, SlidersHorizontal, Sparkles } from "lucide-react";
+import {
+  Select,
+  Button,
+  Space,
+  Typography,
+  Spin,
+  Alert,
+  Empty,
+  Tooltip,
+} from "antd";
+import {
+  CircleHelp,
+  RefreshCw,
+  SlidersHorizontal,
+  Sparkles,
+} from "lucide-react";
 import JobCard from "./JobCard";
 import JobDetailsPanel from "./JobDetailsPanel";
 import { useProfileContext } from "@/contexts/ProfileContext";
@@ -59,7 +73,7 @@ export default function JobList() {
   const [selectedJob, setSelectedJob] = useState<Job | null>(null);
 
   // Filter States
-  const [days, setDays] = useState<number>(15);
+  const [days, setDays] = useState<number | "all">(15);
   const [minMatch, setMinMatch] = useState<number | undefined>(undefined);
 
   // Profile Context (optional fallback for un-wrapped unit tests)
@@ -131,10 +145,26 @@ export default function JobList() {
           </span>
 
           <div className="flex flex-col gap-1">
-            <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-bold">
-              Published Within
-            </span>
+            <div className="flex items-center gap-1">
+              <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-bold">
+                Listing age
+              </span>
+              <Tooltip
+                trigger={["hover", "focus"]}
+                title="Uses the publication date. Listings without one use the date they were collected."
+              >
+                <span
+                  tabIndex={0}
+                  role="button"
+                  aria-label="About listing age"
+                  className="inline-flex text-zinc-500 hover:text-zinc-300 focus:text-zinc-300 cursor-help"
+                >
+                  <CircleHelp size={12} />
+                </span>
+              </Tooltip>
+            </div>
             <Select
+              aria-label="Listing age"
               value={days}
               onChange={setDays}
               popupClassName="bg-zinc-950 border-zinc-800 text-white"
@@ -143,8 +173,8 @@ export default function JobList() {
                 { value: 7, label: "Last 7 days" },
                 { value: 15, label: "Last 15 days" },
                 { value: 30, label: "Last 30 days" },
-                { value: 90, label: "Last 90 days" },
-                { value: 365, label: "Last Year" },
+                { value: 45, label: "Last 45 days" },
+                { value: "all", label: "Any time" },
               ]}
             />
           </div>

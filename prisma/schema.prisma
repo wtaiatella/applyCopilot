@@ -270,7 +270,7 @@ model CV {
   updatedAt    DateTime   @updatedAt
 
   profile      UserProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
-  jobListing   JobListing  @relation(fields: [jobListingId], references: [id], onDelete: Cascade)
+  jobListing   JobListing  @relation(fields: [jobListingId], references: [id], onDelete: Restrict)
   bullets      CVBullet[]
   application  Application?
 
@@ -468,7 +468,7 @@ model JobAnalysis {
 
   // Relations
   profile       UserProfile           @relation(fields: [profileId], references: [id], onDelete: Cascade)
-  job           JobListing            @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  job           JobListing            @relation(fields: [jobId], references: [id], onDelete: Restrict)
 
   @@unique([profileId, jobId])
 }
@@ -510,7 +510,7 @@ model Application {
 
   cv         CV          @relation(fields: [cvId], references: [id], onDelete: Cascade)
   profile    UserProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
-  jobListing JobListing  @relation(fields: [jobListingId], references: [id], onDelete: Cascade)
+  jobListing JobListing  @relation(fields: [jobListingId], references: [id], onDelete: Restrict)
   events     ApplicationEvent[]
 
   @@index([profileId, stage])
@@ -546,7 +546,7 @@ model JobFavorite {
   createdAt    DateTime @default(now())
 
   profile    UserProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
-  jobListing JobListing  @relation(fields: [jobListingId], references: [id], onDelete: Cascade)
+  jobListing JobListing  @relation(fields: [jobListingId], references: [id], onDelete: Restrict)
 
   @@unique([profileId, jobListingId])
 }

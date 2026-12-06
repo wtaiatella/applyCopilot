@@ -16,11 +16,11 @@ jest.mock("@/lib/db/prisma", () => ({
       findUnique: jest.fn(),
     },
     jobListing: {
-      findMany: jest.fn(),
       update: jest.fn(),
       updateMany: jest.fn(),
     },
     $executeRaw: jest.fn(),
+    $queryRaw: jest.fn(),
   },
 }));
 
@@ -55,7 +55,10 @@ import {
 import { generateEmbedding } from "@/lib/ai/vector-service";
 
 const mockSystemConfigFindUnique = prisma.systemConfig.findUnique as jest.Mock;
-const mockFindMany = prisma.jobListing.findMany as jest.Mock;
+// The pending-queue fetch is a tagged-template $queryRaw (APC-53 D-3):
+// call args are (templateStrings, maxAttempts, batchSize).
+const mockFindMany = prisma.$queryRaw as jest.Mock;
+const sqlOf = (call: unknown[]) => (call[0] as string[]).join("?");
 const mockUpdate = prisma.jobListing.update as jest.Mock;
 const mockUpdateMany = prisma.jobListing.updateMany as jest.Mock;
 const mockExecuteRaw = prisma.$executeRaw as unknown as jest.Mock;
@@ -155,14 +158,9 @@ describe("Classification Worker — runClassificationWorker", () => {
     const result = await runClassificationWorker();
 
     // Should have found jobs
-    expect(mockFindMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          isFullDescriptionFetched: true,
-          classificationStatus: "PENDING",
-        }),
-      }),
-    );
+    const sql = sqlOf(mockFindMany.mock.calls[0]);
+    expect(sql).toContain('"isFullDescriptionFetched" = true');
+    expect(sql).toContain(`"classificationStatus" = 'PENDING'`);
 
     // Should mark job as RUNNING first
     expect(mockUpdate).toHaveBeenCalledWith({
@@ -215,7 +213,7 @@ describe("Classification Worker — runClassificationWorker", () => {
   // Scenario: Continuous multi-batch drain (US-1, AC.1, AC.2)
   // ──────────────────────────────────────────────────
 
-  it("continuously drains multiple batches ordered by createdAt desc until zero pending jobs remain", async () => {
+  it("continuously drains multiple batches ordered by effective date desc until zero pending jobs remain", async () => {
     const batch1 = [
       makeMockJob({ id: "job-newest-1", title: "Newest Job 1" }),
       makeMockJob({ id: "job-newest-2", title: "Newest Job 2" }),
@@ -235,10 +233,8 @@ describe("Classification Worker — runClassificationWorker", () => {
 
     expect(mockFindMany).toHaveBeenCalledTimes(3);
     for (const call of mockFindMany.mock.calls) {
-      expect(call[0]).toEqual(
-        expect.objectContaining({
-          orderBy: { createdAt: "desc" },
-        }),
+      expect(sqlOf(call)).toContain(
+        'ORDER BY COALESCE("postedAt", "createdAt") DESC, "createdAt" DESC, "id" ASC',
       );
     }
     expect(sleepFn).not.toHaveBeenCalled();
@@ -696,13 +692,9 @@ describe("Classification Worker — runClassificationWorker", () => {
 
     await runClassificationWorker();
 
-    expect(mockFindMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          classificationAttempts: { lt: 3 },
-        }),
-      }),
-    );
+    const call = mockFindMany.mock.calls[0];
+    expect(sqlOf(call)).toContain('"classificationAttempts" < ');
+    expect(call[1]).toBe(3); // maxAttempts bound as a parameter
   });
 
   // ──────────────────────────────────────────────────

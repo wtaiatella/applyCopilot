@@ -26,6 +26,7 @@ import path from "path";
 import { Pool, type PoolClient } from "pg";
 import { EMBEDDING_DIMENSION } from "@/lib/ai/vector-service";
 import { makeTestEmail, safeCleanup } from "./helpers/test-fixtures";
+import { assertSafeTestDb } from "./helpers/assert-safe-test-db";
 
 const MIGRATIONS_DIR = path.join(process.cwd(), "prisma/migrations");
 const TARGET_MIGRATION = "20261113120000_embeddings_1024d";
@@ -39,9 +40,7 @@ const migrationDirs = fs
 
 const targetIdx = migrationDirs.indexOf(TARGET_MIGRATION);
 if (targetIdx === -1) {
-  throw new Error(
-    `Could not find ${TARGET_MIGRATION} under ${MIGRATIONS_DIR}`,
-  );
+  throw new Error(`Could not find ${TARGET_MIGRATION} under ${MIGRATIONS_DIR}`);
 }
 
 const PRE_1024_MIGRATIONS = migrationDirs.slice(0, targetIdx);
@@ -66,15 +65,7 @@ describe("Embedding pgvector 1024d schema migration proof (T015, APC-45)", () =>
   };
 
   beforeAll(async () => {
-    const dbUrl = process.env.DATABASE_URL ?? "";
-    const isTestDb = /test|localhost|127\.0\.0\.1/i.test(dbUrl);
-    if (!isTestDb) {
-      throw new Error(
-        "Refusing to run embedding-migration.test.ts: DATABASE_URL does not look like a " +
-          "local/test database (expected 'test', 'localhost', or '127.0.0.1' in the connection " +
-          "string). Aborting before any destructive SQL runs.",
-      );
-    }
+    assertSafeTestDb();
 
     client = await pool.connect();
 
@@ -255,7 +246,10 @@ describe("Embedding pgvector 1024d schema migration proof (T015, APC-45)", () =>
     }>(
       `SELECT seniority, "salaryMin" FROM "UserPreferences" WHERE id = 'mig-prefs-1'`,
     );
-    expect(prefsRow.rows[0]).toEqual({ seniority: "senior", salaryMin: 120000 });
+    expect(prefsRow.rows[0]).toEqual({
+      seniority: "senior",
+      salaryMin: 120000,
+    });
   });
 
   it("(e) writes 1024-dim embeddings to UserProfile, JobListing, and SkillEmbedding and executes cosine similarity ranking", async () => {
@@ -296,8 +290,8 @@ describe("Embedding pgvector 1024d schema migration proof (T015, APC-45)", () =>
         ((1 - (embedding <=> $1::vector)) * 100) as "matchScore"
       FROM "JobListing"
       WHERE "classificationStatus" = 'COMPLETED'
-        AND ("postedAt" >= NOW() - $2 * INTERVAL '1 day' OR "postedAt" IS NULL)
-      ORDER BY "matchScore" DESC
+        AND ($2::int IS NULL OR COALESCE("postedAt", "createdAt") >= NOW() - $2::int * INTERVAL '1 day')
+      ORDER BY COALESCE("postedAt", "createdAt") DESC, id ASC
       LIMIT $3;
       `,
       [profileVec, 15, 50],

@@ -42,3 +42,27 @@ export async function deleteProfileExperienceBullets(
     where: { experience: { profileId } },
   });
 }
+
+/**
+ * APC-53: `JobFavorite`, `JobAnalysis`, `Application` and `CV` reference `JobListing` with
+ * `onDelete: Restrict`, so a listing with engagement rows can no longer be hard-deleted (the
+ * database refuses it). Test teardown that must remove listings uses this helper, which deletes
+ * the id-scoped children first (Application before CV, since Application.cvId references CV)
+ * and then the listings themselves. Scoped strictly to the provided ids, never marker-wide.
+ */
+export async function deleteJobListingsWithChildren(
+  jobListingIds: string[],
+): Promise<void> {
+  if (jobListingIds.length === 0) return;
+  await prisma.$transaction([
+    prisma.application.deleteMany({
+      where: { jobListingId: { in: jobListingIds } },
+    }),
+    prisma.cV.deleteMany({ where: { jobListingId: { in: jobListingIds } } }),
+    prisma.jobFavorite.deleteMany({
+      where: { jobListingId: { in: jobListingIds } },
+    }),
+    prisma.jobAnalysis.deleteMany({ where: { jobId: { in: jobListingIds } } }),
+    prisma.jobListing.deleteMany({ where: { id: { in: jobListingIds } } }),
+  ]);
+}

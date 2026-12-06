@@ -10,6 +10,7 @@ import type { CVSnapshotData } from "@/types/cv";
 import {
   safeCleanup,
   deleteProfileExperienceBullets,
+  deleteJobListingsWithChildren,
 } from "./helpers/test-fixtures";
 
 jest.mock("@/lib/auth/auth", () => ({
@@ -756,7 +757,7 @@ describe("POST /api/cv/[cvId]/apply — end-to-end 3-way reconciliation (AC.9, F
         );
         if (job) {
           await safeCleanup("cv-apply rollback-test jobListing", async () =>
-            prisma.jobListing.delete({ where: { id: job!.id } }),
+            deleteJobListingsWithChildren([job!.id]),
           );
         }
       }

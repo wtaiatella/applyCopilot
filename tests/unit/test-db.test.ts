@@ -50,21 +50,34 @@ const isRmF = (c: Call) =>
   c.args[0] === "rm" &&
   c.args[1] === "-f" &&
   c.args[2] === "applycopilot-test-db";
+const isInspect = (c: Call) =>
+  c.command === "docker" &&
+  c.args[0] === "inspect" &&
+  c.args[c.args.length - 1] === "applycopilot-test-db";
 const isMigrate = (c: Call) =>
   c.command === "npx" && c.args.join(" ") === "prisma migrate deploy";
 const isSeed = (c: Call) =>
   c.command === "npx" &&
-  c.args[0] === "tsx" &&
-  /seed\.test\.ts/.test(c.args[1]);
+  c.args[0] === "--no-install" &&
+  c.args[1] === "tsx" &&
+  /seed\.test\.ts/.test(c.args[2]);
 
 function makeDeps(
   handler?: Handler,
   opts: {
     env?: TestEnv;
     reachable?: boolean;
+    inspect?: Handler;
   } = {},
 ) {
-  const { runner, calls } = makeRunner(handler);
+  // Default: the named container exists and carries OUR compose project label.
+  const wrapped: Handler = (c) =>
+    isInspect(c) && !opts.inspect
+      ? ok("applycopilot-test-db\n")
+      : isInspect(c)
+        ? opts.inspect!(c)
+        : (handler ?? (() => ok()))(c);
+  const { runner, calls } = makeRunner(wrapped);
   const logs: string[] = [];
   const probe = jest.fn(async () => opts.reachable ?? true);
   const deps: Partial<TestDbLifecycleDeps> = {
@@ -441,8 +454,8 @@ describe("prepareTestDatabase lifecycle", () => {
         env: { TEST_DB_KEEP: "1" },
       });
       await removeTestDatabase(deps);
-      expect(calls).toHaveLength(1);
-      expect(isDown(calls[0])).toBe(true);
+      expect(calls.filter(isDown)).toHaveLength(1);
+      expect(calls.some(isRmF)).toBe(true);
     },
   );
 
@@ -480,8 +493,76 @@ describe("prepareTestDatabase lifecycle", () => {
   it("teardown runs down -v when managed", async () => {
     const { deps, calls } = makeDeps();
     await teardownTestDatabase(deps);
-    expect(calls).toHaveLength(1);
-    expect(isDown(calls[0])).toBe(true);
+    expect(calls.filter(isDown)).toHaveLength(1);
+  });
+
+  it("does not rm -f a same-named container with a different compose label (prepare)", async () => {
+    const { deps, calls } = makeDeps(undefined, {
+      inspect: () => ok("someother\n"),
+    });
+    await expect(
+      prepareTestDatabase(TEST_DB_DEFAULT_URL, deps),
+    ).rejects.toThrow(/does not belong to compose project .*NOT removed/);
+    expect(calls.some(isRmF)).toBe(false);
+    expect(calls.some(isUp)).toBe(false);
+  });
+
+  it("does not rm -f a container whose label is empty/lost (explicit down)", async () => {
+    const { deps, calls } = makeDeps(undefined, { inspect: () => ok("\n") });
+    await expect(removeTestDatabase(deps)).rejects.toThrow(/NOT removed/);
+    expect(calls.some(isRmF)).toBe(false);
+  });
+
+  it("skips rm -f when the container does not exist (inspect fails)", async () => {
+    const { deps, calls, logs } = makeDeps(undefined, {
+      inspect: () => fail("No such object", 1),
+    });
+    await removeTestDatabase(deps);
+    expect(calls.some(isRmF)).toBe(false);
+    expect(logs.join("\n")).toMatch(/container removed/);
+  });
+
+  it("inspects the compose project label before rm -f", async () => {
+    const { deps, calls } = makeDeps();
+    await removeTestDatabase(deps);
+    const inspect = calls.find(isInspect)!;
+    expect(inspect.args).toContain(
+      '{{ index .Config.Labels "com.docker.compose.project" }}',
+    );
+    expect(calls.findIndex(isRmF)).toBeGreaterThan(calls.findIndex(isInspect));
+  });
+
+  it("scrubs PG* variables from migrate/seed env but keeps DATABASE_URL", async () => {
+    const seen: Array<Record<string, string | undefined>> = [];
+    const { runner } = makeRunner(() => ok());
+    const spy: CommandRunner = {
+      async run(command, args, options) {
+        if (command === "npx") seen.push({ ...(options?.env ?? {}) });
+        return runner.run(command, args, options);
+      },
+    };
+    const { deps } = makeDeps(undefined, {
+      env: {
+        CI: "true",
+        PGHOST: "evil",
+        PGPORT: "5432",
+        PGDATABASE: "applycopilot_dev",
+        PGUSER: "u",
+        PGPASSWORD: "p",
+        PGSERVICE: "s",
+        PGPASSFILE: "/x",
+        PGSSLMODE: "disable",
+        PGOPTIONS: "-c x=1",
+        KEEPME: "1",
+      },
+    });
+    await prepareTestDatabase(TEST_DB_DEFAULT_URL, { ...deps, runner: spy });
+    expect(seen).toHaveLength(2);
+    for (const env of seen) {
+      expect(Object.keys(env).filter((k) => k.startsWith("PG"))).toEqual([]);
+      expect(env.DATABASE_URL).toBe(TEST_DB_DEFAULT_URL);
+      expect(env.KEEPME).toBe("1");
+    }
   });
 
   it("teardown throws when down -v fails", async () => {

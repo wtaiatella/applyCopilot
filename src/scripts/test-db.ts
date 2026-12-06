@@ -94,8 +94,9 @@ async function run(command: Command): Promise<void> {
         await removeTestDatabase();
       } else {
         console.log(
-          "No container is managed in this mode (CI or TEST_DATABASE_URL is set); " +
-            "skipping removal, preparing/verifying the external test database.",
+          "No container is managed in this mode (CI or TEST_DATABASE_URL is set): " +
+            "nothing is removed and the external database is NOT reset. " +
+            "Running migrate deploy and the test seed against it.",
         );
       }
       await prepareTestDatabase(url);

@@ -339,8 +339,49 @@ function redact(text: string, url: string): string {
 
 const NO_FALLBACK = "No fallback database is used.";
 
+type NamedContainerOutcome = "absent" | "removed" | "foreign";
+
+/**
+ * Force-remove the fixed-name container ONLY if its compose project label is
+ * ours. A same-named container from anywhere else is left alone ("foreign").
+ * Never throws; an inspect failure means there is nothing to remove.
+ */
+async function removeNamedContainerIfOurs(
+  deps: TestDbLifecycleDeps,
+): Promise<NamedContainerOutcome> {
+  const inspect = await deps.runner.run(
+    "docker",
+    [
+      "inspect",
+      "--format",
+      '{{ index .Config.Labels "com.docker.compose.project" }}',
+      TEST_DB_CONTAINER_NAME,
+    ],
+    { env: deps.env, cwd: deps.cwd, timeoutMs: 30_000 },
+  );
+  if (inspect.code !== 0) return "absent";
+  if (inspect.stdout.trim() !== TEST_DB_COMPOSE_PROJECT) return "foreign";
+  await deps.runner.run("docker", ["rm", "-f", TEST_DB_CONTAINER_NAME], {
+    env: deps.env,
+    cwd: deps.cwd,
+    timeoutMs: 60_000,
+  });
+  return "removed";
+}
+
+function foreignContainerMessage(): string {
+  return (
+    `A container named "${TEST_DB_CONTAINER_NAME}" exists but does not belong to ` +
+    `compose project "${TEST_DB_COMPOSE_PROJECT}", so it was NOT removed. ` +
+    `Inspect it and remove it manually (docker rm -f ${TEST_DB_CONTAINER_NAME}) ` +
+    `if it is safe to do so, then retry.`
+  );
+}
+
 /** Never throws; a non-zero exit is ignored (nothing to clean is normal). */
-async function bestEffortCleanup(deps: TestDbLifecycleDeps): Promise<void> {
+async function bestEffortCleanup(
+  deps: TestDbLifecycleDeps,
+): Promise<NamedContainerOutcome> {
   // Project-wide compose cleanup plus the fixed container name, which could
   // clash with a same-named container from another compose project.
   await deps.runner.run("docker", composeArgs(deps, "down", "-v"), {
@@ -348,11 +389,14 @@ async function bestEffortCleanup(deps: TestDbLifecycleDeps): Promise<void> {
     cwd: deps.cwd,
     timeoutMs: 120_000,
   });
-  await deps.runner.run("docker", ["rm", "-f", TEST_DB_CONTAINER_NAME], {
-    env: deps.env,
-    cwd: deps.cwd,
-    timeoutMs: 60_000,
-  });
+  return removeNamedContainerIfOurs(deps);
+}
+
+/** Child-process env: PG* libpq variables removed so they cannot redirect Prisma/seed. */
+function scrubPgEnv(env: TestEnv): TestEnv {
+  return Object.fromEntries(
+    Object.entries(env).filter(([key]) => !/^PG[A-Z_]*$/.test(key)),
+  );
 }
 
 async function startManagedContainer(
@@ -373,7 +417,9 @@ async function startManagedContainer(
     );
   }
 
-  await bestEffortCleanup(deps);
+  if ((await bestEffortCleanup(deps)) === "foreign") {
+    throw new Error(foreignContainerMessage());
+  }
 
   const up = await deps.runner.run(
     "docker",
@@ -455,12 +501,12 @@ export async function prepareTestDatabase(
       );
     }
 
-    const childEnv = { ...deps.env, DATABASE_URL: url };
+    const childEnv = { ...scrubPgEnv(deps.env), DATABASE_URL: url };
     const steps: Array<[string, string[], string]> = [
       ["npx", ["prisma", "migrate", "deploy"], "prisma migrate deploy"],
       [
         "npx",
-        ["tsx", "prisma/seed.test.ts"],
+        ["--no-install", "tsx", "prisma/seed.test.ts"],
         "test seed (prisma/seed.test.ts)",
       ],
     ];
@@ -547,6 +593,9 @@ async function removeManaged(deps: TestDbLifecycleDeps): Promise<void> {
     throw new Error(
       `docker compose down -v failed (exit ${down.code}).\n${down.stderr.trim()}`,
     );
+  }
+  if ((await removeNamedContainerIfOurs(deps)) === "foreign") {
+    throw new Error(foreignContainerMessage());
   }
   deps.log("Test DB container removed");
 }

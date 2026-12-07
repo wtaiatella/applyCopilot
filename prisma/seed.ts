@@ -3,6 +3,7 @@ import { Pool } from "pg";
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "@prisma/client";
 import bcrypt from "bcryptjs";
+import { BASELINE_SYSTEM_CONFIG } from "./seed-config";
 
 const connectionString = process.env.DATABASE_URL;
 const pool = new Pool({ connectionString });
@@ -13,15 +14,7 @@ async function main() {
   console.log("Seeding SystemConfig and default admin user...");
 
   // 1. Generic non-AI SystemConfigs (classifier config, etc.)
-  const configs = [
-    { key: "CLASSIFIER_INTERVAL_MINUTES", value: "5" },
-    { key: "CLASSIFIER_BATCH_SIZE", value: "20" },
-    { key: "CLASSIFIER_MAX_ATTEMPTS", value: "3" },
-    { key: "CLASSIFIER_COOLDOWN_MINUTES", value: "60" },
-    { key: "SKILL_ALIAS_SIMILARITY_THRESHOLD", value: "60" },
-  ];
-
-  for (const config of configs) {
+  for (const config of BASELINE_SYSTEM_CONFIG) {
     await prisma.systemConfig.upsert({
       where: { key: config.key },
       update: {},

@@ -78,7 +78,7 @@ TEST_DB_KEEP=1 npm test
 
 - `TEST_DB_KEEP=1` skips **automatic** teardown (Jest `globalTeardown`, failed `prepare`, and interrupt signals).
 - Explicit `npm run test:db:down` and `npm run test:db:reset` **ignore** `TEST_DB_KEEP=1` and still remove the container.
-- The next `npm test` or `npm run test:db:prepare` will also remove the kept container as part of stale-container cleanup (see [Caveats & Invariants](#9-caveats--invariants)).
+- The next `npm test` or `npm run test:db:prepare` will also remove the kept container as part of stale-container cleanup (see [Caveats & Invariants](#8-caveats--invariants)).
 
 ---
 
@@ -103,13 +103,7 @@ Unsafe URLs are **refused** with a credential-free error naming only database, h
 
 ---
 
-## 6. Legacy Sweep Tool (`npm run test:db:sweep`)
-
-`npm run test:db:sweep` (`src/scripts/sweep-test-data.ts`) is retained **only** as a legacy-remnant cleaner for removing historical `@example.com` test rows if ever needed. It is **not** part of the normal disposable test-DB lifecycle, because the entire test container and volume are discarded after every run.
-
----
-
-## 7. CI Parity
+## 6. CI Parity
 
 GitHub Actions (`.github/workflows/ci.yml`) mirrors the local setup:
 
@@ -120,7 +114,7 @@ GitHub Actions (`.github/workflows/ci.yml`) mirrors the local setup:
 
 ---
 
-## 8. Troubleshooting
+## 7. Troubleshooting
 
 | Symptom | Cause | Resolution |
 | :--- | :--- | :--- |
@@ -132,7 +126,7 @@ GitHub Actions (`.github/workflows/ci.yml`) mirrors the local setup:
 
 ---
 
-## 9. Caveats & Invariants
+## 8. Caveats & Invariants
 
 - **Project-wide stale cleanup (`-p applycopilot-test-db`):** Every `prepare` removes any existing container belonging to compose project `applycopilot-test-db`. Concurrent `npm test` runs or a `TEST_DB_KEEP=1` container will be removed by the next `prepare`. Pressing `Ctrl-C` during `npm test` leaves the container running until the next run or `npm run test:db:down`. (A container named `applycopilot-test-db` that does **not** carry label `com.docker.compose.project=applycopilot-test-db` is refused and never removed.)
 - **Do not export `CI=true` locally:** Exporting `CI=true` in a local shell disables managed Docker mode (`isManagedTestDb` returns `false`), causing Jest to expect an already-running Postgres server instead of starting the container.
@@ -142,7 +136,7 @@ GitHub Actions (`.github/workflows/ci.yml`) mirrors the local setup:
 
 ---
 
-## 10. Measured Timings
+## 9. Measured Timings
 
 | Phase / Command | Environment | Measured Time | Notes |
 | :--- | :--- | :--- | :--- |
@@ -154,7 +148,7 @@ GitHub Actions (`.github/workflows/ci.yml`) mirrors the local setup:
 
 ---
 
-## 11. Baseline Seed & Integration Suite Audit Record (AC6)
+## 10. Baseline Seed & Integration Suite Audit Record (AC6)
 
 ### Minimal `SystemConfig` Test Seed (`prisma/seed-config.ts`)
 

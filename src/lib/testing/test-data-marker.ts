@@ -8,10 +8,9 @@
  * marker for "this row was created by a test" without adding a schema column.
  *
  * This module is intentionally pure and framework-agnostic (no Jest import) so
- * it can be imported both by Jest integration tests
- * (`tests/integration/helpers/test-fixtures.ts`) and by the standalone sweep
- * script (`src/scripts/sweep-test-data.ts`), which runs outside the Jest
- * runner via plain `tsx`. `src/` code must never depend on `tests/` code.
+ * it can be imported cleanly by Jest integration tests
+ * (`tests/integration/helpers/test-fixtures.ts`) and helper utilities without
+ * coupling `src/` code to `tests/` code.
  *
  * Phase 5 audit (T013): re-grepped every `tests/integration/**\/*.test.ts` file
  * (36 files, incl. `scraper/`) for `@example.com` fixture-email adoption.

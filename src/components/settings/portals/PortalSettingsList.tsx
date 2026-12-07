@@ -59,9 +59,11 @@ export default function PortalSettingsList() {
       if (cRes.ok) {
         const cData = await cRes.json();
         configForm.setFieldsValue(cData);
+      } else {
+        message.error("Failed to load global worker settings.");
       }
     } catch {
-      message.error("Failed to load settings data.");
+      message.error("Failed to load global worker settings.");
     } finally {
       setLoadingList(false);
       setLoadingConfig(false);
@@ -266,12 +268,16 @@ export default function PortalSettingsList() {
         body: JSON.stringify(values),
       });
       if (!res.ok) {
-        const body = (await res.json().catch(() => null)) as {
-          error?: string;
-          details?: { message?: string }[];
-        } | null;
-        const detail = body?.details?.[0]?.message ?? body?.error;
-        message.error(detail ?? "Failed to update configurations");
+        if (res.status === 400) {
+          const body = (await res.json().catch(() => null)) as {
+            error?: string;
+            details?: { message?: string }[];
+          } | null;
+          const detail = body?.details?.[0]?.message ?? body?.error;
+          message.error(detail ?? "Validation failed");
+        } else {
+          message.error("Failed to update global worker settings.");
+        }
         // Keep the previous persisted value in the form.
         loadData();
         return;
@@ -279,7 +285,8 @@ export default function PortalSettingsList() {
       message.success("Global settings saved successfully!");
       loadData();
     } catch {
-      message.error("Failed to update configurations");
+      message.error("Failed to update global worker settings.");
+      loadData();
     } finally {
       setLoadingConfig(false);
     }
@@ -388,7 +395,7 @@ export default function PortalSettingsList() {
             rules={[{ required: true, message: "Required" }]}
             style={{ maxWidth: 600 }}
           >
-            <Input placeholder="ApplyCopilot/1.0" />
+            <Input placeholder="ApplyCopilot/1.0" maxLength={500} />
           </Form.Item>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
@@ -397,7 +404,7 @@ export default function PortalSettingsList() {
               name="maxExtractionRetries"
               rules={[{ required: true, message: "Required" }]}
             >
-              <InputNumber min={1} max={5} style={{ width: "100%" }} />
+              <InputNumber min={1} max={5} precision={0} style={{ width: "100%" }} />
             </Form.Item>
 
             <Form.Item
@@ -405,7 +412,7 @@ export default function PortalSettingsList() {
               name="globalScrapeInterval"
               rules={[{ required: true, message: "Required" }]}
             >
-              <InputNumber min={5} max={1440} style={{ width: "100%" }} />
+              <InputNumber min={5} max={1440} precision={0} style={{ width: "100%" }} />
             </Form.Item>
 
             <Form.Item
@@ -413,7 +420,7 @@ export default function PortalSettingsList() {
               name="rateLimitDelay"
               rules={[{ required: true, message: "Required" }]}
             >
-              <InputNumber min={100} max={10000} style={{ width: "100%" }} />
+              <InputNumber min={100} max={10000} precision={0} style={{ width: "100%" }} />
             </Form.Item>
 
             <Form.Item
@@ -421,7 +428,7 @@ export default function PortalSettingsList() {
               name="maxConcurrency"
               rules={[{ required: true, message: "Required" }]}
             >
-              <InputNumber min={1} max={10} style={{ width: "100%" }} />
+              <InputNumber min={1} max={10} precision={0} style={{ width: "100%" }} />
             </Form.Item>
 
             <Form.Item
@@ -429,7 +436,7 @@ export default function PortalSettingsList() {
               name="classifierConcurrency"
               rules={[{ required: true, message: "Required" }]}
             >
-              <InputNumber min={1} max={10} style={{ width: "100%" }} />
+              <InputNumber min={1} max={10} precision={0} style={{ width: "100%" }} />
             </Form.Item>
 
             <Form.Item

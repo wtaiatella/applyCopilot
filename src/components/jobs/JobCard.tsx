@@ -2,8 +2,9 @@
 
 import React, { useState } from "react";
 import { Card, Typography, Space, Tag } from "antd";
-import { MapPin, Calendar, Building2, Star } from "lucide-react";
+import { MapPin, Building2, Star } from "lucide-react";
 import MatchBadge from "./MatchBadge";
+import ListingDates from "./ListingDates";
 import { formatSalary, type FormattableSalary } from "@/lib/salary/format";
 
 const { Text } = Typography;
@@ -32,15 +33,6 @@ export interface JobCardProps {
 }
 
 export default function JobCard({ job, isSelected, onClick }: JobCardProps) {
-  const displayDate = job.postedAt
-    ? new Date(job.postedAt)
-    : new Date(job.createdAt!);
-  const formattedDate = displayDate.toLocaleDateString(undefined, {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
-
   const [favorite, setFavorite] = useState(Boolean(job.favorite));
   const [togglingFavorite, setTogglingFavorite] = useState(false);
 
@@ -150,10 +142,11 @@ export default function JobCard({ job, isSelected, onClick }: JobCardProps) {
               ? job.location.join(", ")
               : "Remote / Unspecified"}
           </span>
-          <span className="flex items-center gap-1 shrink-0">
-            <Calendar size={13} className="text-zinc-600" />
-            {formattedDate}
-          </span>
+          <ListingDates
+            postedAt={job.postedAt}
+            createdAt={job.createdAt}
+            className="flex flex-col gap-0.5 shrink-0 text-xs text-zinc-500"
+          />
         </div>
       </Space>
     </Card>

@@ -10,6 +10,7 @@ jest.mock("@/lib/db/prisma", () => ({
   prisma: {
     systemConfig: {
       findMany: jest.fn(),
+      findUnique: jest.fn(),
       upsert: jest.fn(),
     },
   },
@@ -22,11 +23,13 @@ import { NextRequest } from "next/server";
 
 const mockAuth = auth as jest.Mock;
 const mockFindMany = prisma.systemConfig.findMany as jest.Mock;
+const mockFindUnique = prisma.systemConfig.findUnique as jest.Mock;
 const mockUpsert = prisma.systemConfig.upsert as jest.Mock;
 
 describe("Settings Config Route (APC-24 / APC-39 / US-2)", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockFindUnique.mockResolvedValue(null);
   });
 
   describe("GET /api/settings/config", () => {
@@ -53,8 +56,8 @@ describe("Settings Config Route (APC-24 / APC-39 / US-2)", () => {
 
     it("returns stored jobRetentionDays and classifierConcurrency when present in SystemConfig", async () => {
       mockAuth.mockResolvedValue({ user: { role: "ADMIN" } });
+      mockFindUnique.mockResolvedValue({ key: "SCRAPER_JOB_RETENTION_DAYS", value: "30" });
       mockFindMany.mockResolvedValue([
-        { key: "SCRAPER_JOB_RETENTION_DAYS", value: "30" },
         { key: "SCRAPER_GLOBAL_INTERVAL", value: "180" },
         { key: "CLASSIFIER_CONCURRENCY", value: "5" },
       ]);

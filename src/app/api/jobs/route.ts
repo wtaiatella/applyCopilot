@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth/auth";
 import { prisma } from "@/lib/db/prisma";
-import { getJobsWithSimilarity } from "@/lib/db/job-query";
+import { getJobsWithSimilarity, STAGE1_POOL_SIZE } from "@/lib/db/job-query";
 import { computeMatchScore } from "@/services/matchScorer";
 import {
   fetchSkillVectors,
@@ -13,11 +13,13 @@ import type { ProfileFacts } from "@/lib/validation/profileFactsSchema";
 import type { JobFacts } from "@/lib/validation/jobFactsSchema";
 import type { UserPreferencesDTO } from "@/types/profile";
 import { logger } from "@/lib/logging/logger";
+import { parseDays } from "@/lib/jobs/parse-days";
+import { compareScoredJobs } from "@/lib/jobs/ordering";
 import { toPreferencePeriod, type SalaryFit } from "@/lib/salary/salary";
 
-// Fixed Stage-1 SQL prefilter pool size — intentionally decoupled from the client's requested
-// page size (FR-12, spectech.md Architecture "Two-stage ranking" Technical Decision).
-const STAGE1_POOL_SIZE = 300;
+// Stage-1 SQL prefilter pool size (STAGE1_POOL_SIZE, imported from job-query) is intentionally
+// decoupled from the client's requested page size (FR-12, spectech.md Architecture "Two-stage
+// ranking" Technical Decision).
 
 // Same all-null default shape as GET /api/profile/preferences (spectech.md Clarifications &
 // Assumptions) — used whenever the user never saved preferences, so Stage 2 still runs with
@@ -82,7 +84,7 @@ export async function GET(request: Request) {
     const limitVal = searchParams.get("limit");
     const minMatchVal = searchParams.get("minMatch");
 
-    const days = daysVal ? parseInt(daysVal, 10) : 15;
+    const days = parseDays(daysVal);
     const rawLimit = limitVal ? parseInt(limitVal, 10) : 50;
     // Clamp to [1, 100] regardless of requested value — out-of-range values are clamped, not
     // rejected, so no new error path is introduced for existing callers (REM-12, spectech.md
@@ -173,7 +175,7 @@ export async function GET(request: Request) {
     // so a skill string canonicalized under one kind can never be silently reused for the other.
     let hardSkillVectors = new Map<string, number[]>();
     let softSkillVectors = new Map<string, number[]>();
-    let skillMatchThreshold = 83; // FR-17 display-classification default; overwritten below
+    let skillMatchThreshold = 83; // Default skill match threshold (scoring + classification); overwritten below
     if (canScore && profileFacts) {
       skillMatchThreshold = await getMatchDisplayThreshold();
       const distinctHardSkillTargets = new Set<string>(profileFacts.skills);
@@ -232,22 +234,34 @@ export async function GET(request: Request) {
       }
     };
 
+    // Aggregated PII-free skill-match scoring diagnostics (APC-50): counts only non-disqualified
+    // scored jobs (consistent with `salaryCounters`).
+    const skillScoringCounters = {
+      scoredJobs: 0,
+      penalizedMustHave: 0,
+      penalizedNiceToHave: 0,
+      penalizedSoftSkills: 0,
+    };
+
     let scoredJobs: ScoredJob[] = stage1Jobs.map((job) => {
       if (canScore && job.jobFacts && job.mustHaveSimilarity !== null) {
         const mustHave = scoreMaxCosine(
           job.jobFacts.mustHave,
           (profileFacts as ProfileFacts).skills,
           hardSkillVectors,
+          skillMatchThreshold,
         );
         const niceToHave = scoreMaxCosine(
           job.jobFacts.niceToHave,
           (profileFacts as ProfileFacts).skills,
           hardSkillVectors,
+          skillMatchThreshold,
         );
         const softSkills = scoreMaxCosine(
           job.jobFacts.softSkills,
           (profileFacts as ProfileFacts).softSkills,
           softSkillVectors,
+          skillMatchThreshold,
         );
         const result = computeMatchScore(
           {
@@ -264,6 +278,14 @@ export async function GET(request: Request) {
           skillMatchThreshold,
           collectSalaryFit,
         );
+        if (!result.disqualified) {
+          skillScoringCounters.scoredJobs++;
+          skillScoringCounters.penalizedMustHave += result.missingSkills.length;
+          skillScoringCounters.penalizedNiceToHave +=
+            result.niceToHaveMissing.length;
+          skillScoringCounters.penalizedSoftSkills +=
+            result.softSkillsMissing.length;
+        }
         return {
           ...job,
           matchScore: result.score,
@@ -295,17 +317,14 @@ export async function GET(request: Request) {
     });
 
     logger.debug("Salary comparison summary", { ...salaryCounters });
-
-    // Sort: disqualified jobs demoted to the end, then by composite score DESC, then jobs with
-    // no score at all last within their group (spectech.md Architecture — Stage 2 sort
-    // contract).
-    scoredJobs.sort((a, b) => {
-      if (a.disqualified !== b.disqualified) return a.disqualified ? 1 : -1;
-      if (a.matchScore === null && b.matchScore === null) return 0;
-      if (a.matchScore === null) return 1;
-      if (b.matchScore === null) return -1;
-      return b.matchScore - a.matchScore;
+    logger.debug("Skill match scoring summary", {
+      threshold: skillMatchThreshold,
+      ...skillScoringCounters,
     });
+
+    // Sort: disqualified last, composite score DESC (null last), then newer effective date
+    // first, then id for determinism (spectech D-8).
+    scoredJobs.sort(compareScoredJobs);
 
     // Apply minMatch filter on the FINAL composite score, then slice to the client's requested/
     // clamped limit (1-100, unchanged) — the same minMatch/limit contract as before, now

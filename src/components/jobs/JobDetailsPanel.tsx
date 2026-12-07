@@ -15,7 +15,6 @@ import {
 import {
   MapPin,
   Briefcase,
-  Calendar,
   Globe,
   AlertCircle,
   Sparkles,
@@ -28,6 +27,7 @@ import {
   Ban,
 } from "lucide-react";
 
+import ListingDates from "./ListingDates";
 import { formatSalary } from "@/lib/salary/format";
 import type { SalaryPeriod } from "@/lib/salary/salary";
 
@@ -62,6 +62,7 @@ interface JobListing {
   fullDescription?: string | null;
   isFullDescriptionFetched: boolean;
   postedAt?: Date | string | null;
+  createdAt?: Date | string | null;
   matchedSkills?: string[];
   missingSkills?: string[];
   niceToHaveMatched?: string[];
@@ -247,12 +248,11 @@ export default function JobDetailsPanel({ job }: JobDetailsPanelProps) {
               </Tag>
             </span>
           )}
-          {job.postedAt && (
-            <span className="flex items-center gap-1.5">
-              <Calendar size={16} />
-              {new Date(job.postedAt).toLocaleDateString()}
-            </span>
-          )}
+          <ListingDates
+            postedAt={job.postedAt}
+            createdAt={job.createdAt}
+            className="flex flex-col gap-0.5 text-sm text-zinc-400"
+          />
         </Space>
 
         {/* Match Comparison Section — full comparative breakdown (FR-16), shown above the Deep

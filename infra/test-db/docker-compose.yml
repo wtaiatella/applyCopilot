@@ -1,0 +1,35 @@
+# Disposable PostgreSQL (pgvector) for the Jest integration suite (APC-57).
+# Throwaway, test-only credentials for an ephemeral container: nothing here is a real secret.
+# Always invoke with the project name so cleanup targets the right stack:
+#   docker compose -f infra/test-db/docker-compose.yml -p applycopilot-test-db up -d --wait
+#   docker compose -f infra/test-db/docker-compose.yml -p applycopilot-test-db down -v
+services:
+  test-db:
+    image: pgvector/pgvector:pg16
+    container_name: applycopilot-test-db
+    # Intentionally no `restart` policy: the container must not outlive a test run.
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: applycopilot_test
+    ports:
+      # Loopback only. 5432 is dev/prd Postgres, 5433 is LiteLLM's Postgres.
+      - "127.0.0.1:5434:5432"
+    # Data lives in RAM only; `down -v` leaves nothing behind.
+    tmpfs:
+      - /var/lib/postgresql/data
+    # Durability is irrelevant for throwaway data; trade it for speed.
+    command:
+      - postgres
+      - -c
+      - fsync=off
+      - -c
+      - synchronous_commit=off
+      - -c
+      - full_page_writes=off
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d applycopilot_test"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 10s

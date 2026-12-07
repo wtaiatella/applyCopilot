@@ -83,5 +83,9 @@ Uso de ferramentas modernas como Crawl4AI para extração estruturada de dados d
 ### Interação Humano-IA
 Sistema de perguntas interativas que transforma a IA de um gerador passivo para um copiloto ativo, solicitando feedback do usuário em pontos estratégicos.
 
+## 🧪 Testing
+
+Automated unit and integration tests run against an isolated, disposable Docker PostgreSQL database (`127.0.0.1:5434`) so development data is never touched. See the [Isolated Test Database Guide](docs/testing-database.md) for prerequisites, lifecycle commands, debugging (`TEST_DB_KEEP=1`), and CI parity.
+
 ---
 *Este projeto está atualmente em fase de definição arquitetural e desenvolvimento inicial.*

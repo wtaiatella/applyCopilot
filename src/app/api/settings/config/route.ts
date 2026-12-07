@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth/auth";
 import { prisma } from "@/lib/db/prisma";
+import { getRetentionDays } from "@/services/jobCleanupService";
+import { jobRetentionDaysSchema } from "@/lib/validation/adminSchemas";
 
 export const dynamic = "force-dynamic";
 
@@ -21,7 +23,6 @@ export async function GET() {
             "SCRAPER_RATE_LIMIT_DELAY",
             "SCRAPER_MAX_RETRIES",
             "SCRAPER_USER_AGENT",
-            "SCRAPER_JOB_RETENTION_DAYS",
           ],
         },
       },
@@ -43,7 +44,7 @@ export async function GET() {
       rateLimitDelay: parseInt(configMap.get("SCRAPER_RATE_LIMIT_DELAY") || "1000"),
       maxExtractionRetries: parseInt(configMap.get("SCRAPER_MAX_RETRIES") || "3"),
       userAgent: configMap.get("SCRAPER_USER_AGENT") || "ApplyCopilot/1.0",
-      jobRetentionDays: parseInt(configMap.get("SCRAPER_JOB_RETENTION_DAYS") || "15"),
+      jobRetentionDays: await getRetentionDays(),
     });
   } catch (error: unknown) {
     const message = error instanceof Error ? error.message : "Internal Server Error";
@@ -92,6 +93,22 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    let validatedRetentionDays: number | undefined;
+    if (jobRetentionDays !== undefined) {
+      const parsedRetention = jobRetentionDaysSchema.safeParse(jobRetentionDays);
+      if (!parsedRetention.success) {
+        const details = parsedRetention.error.issues.map((err) => ({
+          field: ["jobRetentionDays", ...err.path].join("."),
+          message: err.message,
+        }));
+        return NextResponse.json(
+          { error: "Validation failed", details },
+          { status: 400 },
+        );
+      }
+      validatedRetentionDays = parsedRetention.data;
+    }
+
     const updates = [
       { key: "SCRAPER_GLOBAL_INTERVAL", value: globalScrapeInterval !== undefined ? String(globalScrapeInterval) : undefined },
       { key: "SCRAPER_MAX_CONCURRENCY", value: maxConcurrency !== undefined ? String(maxConcurrency) : undefined },
@@ -99,7 +116,7 @@ export async function POST(req: NextRequest) {
       { key: "SCRAPER_RATE_LIMIT_DELAY", value: rateLimitDelay !== undefined ? String(rateLimitDelay) : undefined },
       { key: "SCRAPER_MAX_RETRIES", value: maxExtractionRetries !== undefined ? String(maxExtractionRetries) : undefined },
       { key: "SCRAPER_USER_AGENT", value: userAgent },
-      { key: "SCRAPER_JOB_RETENTION_DAYS", value: jobRetentionDays !== undefined ? String(jobRetentionDays) : undefined },
+      { key: "SCRAPER_JOB_RETENTION_DAYS", value: validatedRetentionDays !== undefined ? String(validatedRetentionDays) : undefined },
     ];
 
     for (const update of updates) {

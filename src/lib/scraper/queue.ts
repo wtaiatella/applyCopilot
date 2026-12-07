@@ -71,35 +71,38 @@ export async function scheduleListTasks() {
 export async function enqueueDeepTasks() {
   logger.debug("[Scraper Queue] enqueueDeepTasks entry");
   try {
-    const pendingJobs = await prisma.jobListing.findMany({
-      where: {
-        isFullDescriptionFetched: false,
-      },
-      take: 50, // Batch process to prevent memory/Prisma overload
-    });
+    // Unfetched listings with no PENDING/RUNNING/FAILED DEEP task (COMPLETED never
+    // blocks, so a re-ingested listing gets a fresh task; FAILED = abandoned).
+    // Blocked rows are excluded in SQL so they cannot occupy the 50 slots.
+    // Newest effective date first; tasks are created in this order.
+    const pendingJobs = await prisma.$queryRaw<
+      Array<{ id: string; portalId: string; url: string }>
+    >`
+      SELECT jl."id", jl."portalId", jl."url"
+      FROM "JobListing" jl
+      WHERE jl."isFullDescriptionFetched" = false
+        AND NOT EXISTS (
+          SELECT 1 FROM "ScrapeTask" t
+          WHERE t."portalId" = jl."portalId"
+            AND t."searchUrl" = jl."url"
+            AND t."type" = 'DEEP'
+            AND t."status" IN ('PENDING', 'RUNNING', 'FAILED')
+        )
+      ORDER BY COALESCE(jl."postedAt", jl."createdAt") DESC, jl."id" ASC
+      LIMIT 50
+    `;
 
     for (const job of pendingJobs) {
-      // Check if a DEEP task is already registered/pending/running for this job URL
-      const taskExists = await prisma.scrapeTask.findFirst({
-        where: {
+      const newTask = await prisma.scrapeTask.create({
+        data: {
+          type: "DEEP",
           portalId: job.portalId,
           searchUrl: job.url,
-          type: "DEEP",
+          status: "PENDING",
+          progress: 0,
         },
       });
-
-      if (!taskExists) {
-        const newTask = await prisma.scrapeTask.create({
-          data: {
-            type: "DEEP",
-            portalId: job.portalId,
-            searchUrl: job.url,
-            status: "PENDING",
-            progress: 0,
-          },
-        });
-        logger.info(`[Scraper Queue] Enqueued DEEP task ${newTask.id} for job listing: ${job.url}`);
-      }
+      logger.info(`[Scraper Queue] Enqueued DEEP task ${newTask.id} for job listing: ${job.url}`);
     }
   } catch (error: unknown) {
     const errMsg = error instanceof Error ? error.message : String(error);
@@ -107,6 +110,36 @@ export async function enqueueDeepTasks() {
   } finally {
     logger.debug("[Scraper Queue] enqueueDeepTasks return");
   }
+}
+
+// Next PENDING task id, newest listing first. DEEP tasks are keyed by the
+// linked listing's effective date (postedAt ?? createdAt); LIST tasks and
+// orphan DEEP tasks (listing purged) fall back to the task's own createdAt.
+// Ties break by oldest task first.
+// The `"createdAt" <= now()` clause is functional (the spec called it
+// purposeless, but it is not): handleRateLimitFailure (engine.ts, HTTP 429 path)
+// pushes a retried task's createdAt into the future as its backoff delay, so
+// this clause defers backed-off tasks until that time passes. "createdAt" is a
+// UTC `timestamp(3)` (no zone), so it must be compared against
+// `(now() AT TIME ZONE 'UTC')::timestamp(3)`: a plain `now()` is skewed by the
+// DB session TimeZone offset, and uncast microsecond `now()` can be up to 0.5ms
+// behind a just-inserted row whose `DEFAULT CURRENT_TIMESTAMP` rounded half-up
+// to the next millisecond.
+export async function pickNextPendingTaskId(): Promise<string | null> {
+  const picked = await prisma.$queryRaw<Array<{ id: string }>>`
+    SELECT t."id"
+    FROM "ScrapeTask" t
+    WHERE t."status" = 'PENDING'
+      AND t."createdAt" <= (now() AT TIME ZONE 'UTC')::timestamp(3)
+    ORDER BY COALESCE(
+      (SELECT MAX(COALESCE(jl."postedAt", jl."createdAt"))
+       FROM "JobListing" jl
+       WHERE jl."portalId" = t."portalId" AND jl."url" = t."searchUrl"),
+      t."createdAt"
+    ) DESC, t."createdAt" ASC
+    LIMIT 1
+  `;
+  return picked[0]?.id ?? null;
 }
 
 // Bootstrap worker and initiate background loops (called on Next.js boot via instrumentation.ts)
@@ -157,14 +190,10 @@ export async function bootstrapWorker() {
       });
 
       if (runningCount < maxConcurrency) {
-        // Query next PENDING task, filtering out future createdAt schedules from backoffs
-        const nextTask = await prisma.scrapeTask.findFirst({
-          where: {
-            status: "PENDING",
-            createdAt: { lte: new Date() },
-          },
-          orderBy: { createdAt: "asc" },
-        });
+        const nextId = await pickNextPendingTaskId();
+        const nextTask = nextId
+          ? await prisma.scrapeTask.findUnique({ where: { id: nextId } })
+          : null;
 
         if (nextTask) {
           logger.info(`[Scraper Worker] Worker picked up next task: ${nextTask.id} (${nextTask.type}) for portal: ${nextTask.portalId}`);

@@ -64,20 +64,40 @@ export default function JobCard({ job, isSelected, onClick }: JobCardProps) {
 
   const salaryText = job.jobFacts ? formatSalary(job.jobFacts, "compact") : null;
 
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      onClick();
+    }
+  };
+
   return (
     <Card
       hoverable
+      tabIndex={0}
+      aria-selected={isSelected}
+      aria-current={isSelected ? "true" : undefined}
       onClick={onClick}
+      onKeyDown={handleKeyDown}
       styles={{ body: { padding: 16 } }}
-      className={`transition-all duration-200 cursor-pointer border rounded-2xl bg-zinc-950/60 ${
-        job.disqualified ? "opacity-60 grayscale-[0.4]" : ""
+      className={`relative overflow-hidden transition-all duration-200 cursor-pointer border rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+        !isSelected && job.disqualified ? "opacity-60 grayscale-[0.4]" : ""
       } ${
         isSelected
-          ? "border-blue-500/80 shadow-md shadow-blue-950/20 bg-zinc-900/60"
-          : "border-zinc-800/80 hover:border-zinc-700/80 bg-zinc-950/30"
+          ? "border-blue-400 ring-2 ring-blue-500/40 shadow-lg shadow-blue-950/40 bg-blue-950/40"
+          : "border-zinc-800/80 hover:border-zinc-700/80 bg-zinc-950/40"
       }`}
     >
-      <Space direction="vertical" size="small" className="w-full">
+      {isSelected && (
+        <span
+          aria-hidden="true"
+          data-testid="job-card-active-indicator"
+          className="absolute left-0 top-0 bottom-0 w-1.5 bg-blue-400"
+        />
+      )}
+      <div className={isSelected && job.disqualified ? "opacity-75" : undefined}>
+        <Space direction="vertical" size="small" className="w-full">
         <div className="flex items-start justify-between gap-4">
           <div className="flex-1 min-w-0">
             <h4 className="text-white font-bold text-base m-0 leading-snug truncate">
@@ -149,6 +169,7 @@ export default function JobCard({ job, isSelected, onClick }: JobCardProps) {
           />
         </div>
       </Space>
+      </div>
     </Card>
   );
 }

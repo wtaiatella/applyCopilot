@@ -22,6 +22,9 @@ jest.mock("@/lib/db/job-query", () =>
   require("./helpers/stage1-restriction").jobQueryMockFactory(),
 );
 
+import type { MatchBreakdown } from "@/types/matching";
+import type { UserPreferencesDTO } from "@/types/profile";
+
 interface JobsApiResponseItem {
   id: string;
   title: string;
@@ -34,6 +37,8 @@ interface JobsApiResponseItem {
   softSkillsMissing: string[];
   disqualified: boolean;
   disqualifyReason: string | null;
+  matchBreakdown: MatchBreakdown | null;
+  candidatePreferences: UserPreferencesDTO;
 }
 
 // Same profile embedding bias for every fixture job below (Stage-1 similarity always ~100%) —
@@ -286,6 +291,12 @@ describe("GET /api/jobs — Stage 1 + Stage 2 composite scoring end-to-end (T034
     ]);
     expect(great.missingSkills).toEqual([]);
     expect(great.disqualified).toBe(false);
+    expect(great.matchBreakdown).not.toBeNull();
+    expect(great.matchBreakdown?.dimensions.mustHave).toBe(100);
+    expect(great.matchBreakdown?.dimensions.niceToHave).toBe(100);
+    expect(great.matchBreakdown?.dimensions.softSkills).toBe(100);
+    expect(great.matchBreakdown?.dimensions.salary).toBe(100);
+    expect(great.candidatePreferences.seniority).toBe("mid");
   });
 
   it("demotes a disqualified job to the end of the sort regardless of its raw skill match (Cenário 5)", async () => {
@@ -305,7 +316,13 @@ describe("GET /api/jobs — Stage 1 + Stage 2 composite scoring end-to-end (T034
     const disqualifiedJob = jobs[disqualifiedIndex];
     expect(disqualifiedJob.disqualified).toBe(true);
     expect(disqualifiedJob.matchScore).toBe(0);
-    expect(disqualifiedJob.matchedSkills).toEqual([]);
+    expect([...disqualifiedJob.matchedSkills].sort()).toEqual([
+      "Node.js-TestFixture",
+      "React-TestFixture",
+      "TypeScript-TestFixture",
+    ]);
+    expect(disqualifiedJob.matchBreakdown).not.toBeNull();
+    expect(disqualifiedJob.matchBreakdown?.dimensions.mustHave).toBe(100);
     expect(disqualifiedJob.disqualifyReason).toMatch(/US work authorization/);
   });
 
@@ -355,6 +372,7 @@ describe("GET /api/jobs — Stage 1 + Stage 2 composite scoring end-to-end (T034
       const jobs = await fetchJobs();
       expect(jobs.length).toBeGreaterThan(0);
       expect(jobs.every((j) => j.matchScore === null)).toBe(true);
+      expect(jobs.every((j) => j.matchBreakdown === null)).toBe(true);
       expect(jobs.every((j) => j.disqualified === false)).toBe(true);
     } finally {
       await safeCleanup("jobs-scoring.test.ts noembed otherUser", async () => {
@@ -469,8 +487,13 @@ describe("GET /api/jobs — multi-period salary scoring and summary counters (AP
     }
   }
 
-  const sum = (c: Record<string, number>) =>
-    Object.values(c).reduce((a, b) => a + b, 0);
+  const sumReasonCounters = (c: Record<string, number>) =>
+    c.compared +
+    c.inferred +
+    c.inferenceBlocked +
+    c.currencyMismatch +
+    c.noPreference +
+    c.noJobAmount;
 
   beforeAll(async () => {
     await seedSkillEmbedding("react-testfixture", "React-TestFixture");
@@ -564,15 +587,17 @@ describe("GET /api/jobs — multi-period salary scoring and summary counters (AP
     const byTitle = (t: string) => jobs.find((j) => j.title === t)!;
 
     expect(jobs).toHaveLength(jobDefs.length);
-    // Hourly compared against the hourly preference (40/h): 50 meets it, 20 falls short.
+    // Hourly compared against the hourly preference (40/h): 50 meets it (100%), 20 falls short (50%).
     expect(byTitle("Hourly High").matchScore!).toBeGreaterThan(
       byTitle("Hourly Low").matchScore!,
     );
-    // Monthly 9000 -> 108000/yr meets the 100000 yearly preference: same salary sub-score as
-    // a yearly job that meets it.
+    expect(byTitle("Hourly High").matchBreakdown?.dimensions.salary).toBe(100);
+    expect(byTitle("Hourly Low").matchBreakdown?.dimensions.salary).toBe(50);
+    // Monthly 9000 -> 108000/yr meets the 100000 yearly preference: 100% salary.
     expect(byTitle("Monthly").matchScore).toBe(
       byTitle("Explicit Yearly 120k").matchScore,
     );
+    expect(byTitle("Monthly").matchBreakdown?.dimensions.salary).toBe(100);
     // AC-6: a legacy fact (no salaryPeriod key) behaves exactly like an explicit YEARLY one.
     expect(byTitle("Legacy 120k").matchScore).toBe(
       byTitle("Explicit Yearly 120k").matchScore,
@@ -580,21 +605,37 @@ describe("GET /api/jobs — multi-period salary scoring and summary counters (AP
     expect(byTitle("Legacy 30k").matchScore).toBe(
       byTitle("Explicit Yearly 30k").matchScore,
     );
+    expect(byTitle("Legacy 30k").matchBreakdown?.dimensions.salary).toBe(50);
     expect(byTitle("Legacy 30k").matchScore!).toBeLessThan(
       byTitle("Legacy 120k").matchScore!,
     );
+    // Unstated / non-comparable salary scores 100% (non-penalizing).
+    expect(byTitle("No Amount").matchBreakdown?.dimensions.salary).toBe(100);
+    expect(byTitle("No Amount").matchBreakdown?.salaryFit.reason).toBe("NO_JOB_AMOUNT");
+    expect(byTitle("Currency Mismatch").matchBreakdown?.dimensions.salary).toBe(100);
+    expect(byTitle("Currency Mismatch").matchBreakdown?.salaryFit.reason).toBe(
+      "CURRENCY_MISMATCH",
+    );
     expect(byTitle("Disqualified").disqualified).toBe(true);
+    expect(byTitle("Disqualified").matchScore).toBe(0);
+    expect(byTitle("Disqualified").matchBreakdown?.dimensions.salary).toBe(100);
 
     expect(counters).toEqual({
       compared: 7, // Hourly High/Low, Monthly, Legacy 120k/30k, Explicit Yearly 120k/30k
-      inferred: 1, // Inferred Hourly
+      inferred: 1, // Inferred Hourly (45 >= 40 -> 100)
       inferenceBlocked: 0,
       currencyMismatch: 1,
       noPreference: 0,
       noJobAmount: 1,
+      salaryScore100: 7,
+      salaryScore50: 3, // Hourly Low (20), Legacy 30k, Explicit Yearly 30k
     });
     // Counters sum to the scored (non-disqualified) jobs; the disqualified one is not counted.
-    expect(sum(counters)).toBe(jobs.filter((j) => !j.disqualified).length);
+    const nonDisqualifiedCount = jobs.filter((j) => !j.disqualified).length;
+    expect(sumReasonCounters(counters)).toBe(nonDisqualifiedCount);
+    expect(counters.salaryScore100 + counters.salaryScore50).toBe(
+      nonDisqualifiedCount,
+    );
   });
 
   it("increments noPreference, not inferenceBlocked, when the selected preference is unset", async () => {
@@ -609,7 +650,13 @@ describe("GET /api/jobs — multi-period salary scoring and summary counters (AP
     expect(counters.inferenceBlocked).toBe(0);
     expect(counters.inferred).toBe(0);
     expect(counters.compared).toBe(5 - 0); // Monthly, Legacy x2, Explicit Yearly x2
-    expect(sum(counters)).toBe(jobs.filter((j) => !j.disqualified).length);
+    expect(counters.salaryScore100).toBe(8);
+    expect(counters.salaryScore50).toBe(2); // Legacy 30k, Explicit Yearly 30k
+    const nonDisqualifiedCount = jobs.filter((j) => !j.disqualified).length;
+    expect(sumReasonCounters(counters)).toBe(nonDisqualifiedCount);
+    expect(counters.salaryScore100 + counters.salaryScore50).toBe(
+      nonDisqualifiedCount,
+    );
   });
 });
 
@@ -927,7 +974,7 @@ describe("GET /api/jobs — below-threshold skill penalty, live threshold refres
 
       expect(jobs).toHaveLength(jobDefs.length);
 
-      // Mixed job: 90 is Matched, 72 is Missing and penalized as 0 -> 45 per dim -> composite 58
+      // Mixed job: 90 is Matched, 72 is Missing and penalized as 0 -> 45 per dim -> composite 59
       const mixed = byTitle("APC-50 Mixed Partial Skills");
       expect(mixed.matchedSkills).toEqual([SKILL_KEYS.hardHigh]);
       expect(mixed.missingSkills).toEqual([SKILL_KEYS.hardPartial]);
@@ -935,9 +982,9 @@ describe("GET /api/jobs — below-threshold skill penalty, live threshold refres
       expect(mixed.niceToHaveMissing).toEqual([SKILL_KEYS.hardPartial]);
       expect(mixed.softSkillsMatched).toEqual([SKILL_KEYS.softHigh]);
       expect(mixed.softSkillsMissing).toEqual([SKILL_KEYS.softPartial]);
-      expect(mixed.matchScore).toBe(58);
+      expect(mixed.matchScore).toBe(59);
 
-      // All-below-threshold job: all 3 dimensions score 0 (never 100) -> composite 24
+      // All-below-threshold job: all 3 dimensions score 0 (never 100) -> composite 25
       const allBelow = byTitle("APC-50 All Below Threshold");
       expect(allBelow.matchedSkills).toEqual([]);
       expect(allBelow.missingSkills).toEqual([SKILL_KEYS.hardPartial]);
@@ -945,9 +992,9 @@ describe("GET /api/jobs — below-threshold skill penalty, live threshold refres
       expect(allBelow.niceToHaveMissing).toEqual([SKILL_KEYS.hardPartial]);
       expect(allBelow.softSkillsMatched).toEqual([]);
       expect(allBelow.softSkillsMissing).toEqual([SKILL_KEYS.softPartial]);
-      expect(allBelow.matchScore).toBe(24);
+      expect(allBelow.matchScore).toBe(25);
 
-      // Empty skill dimensions retain neutral 100 -> composite 99
+      // Empty skill dimensions retain neutral 100 -> composite 100
       const empty = byTitle("APC-50 Empty Skill Dimensions");
       expect(empty.matchedSkills).toEqual([]);
       expect(empty.missingSkills).toEqual([]);
@@ -955,7 +1002,7 @@ describe("GET /api/jobs — below-threshold skill penalty, live threshold refres
       expect(empty.niceToHaveMissing).toEqual([]);
       expect(empty.softSkillsMatched).toEqual([]);
       expect(empty.softSkillsMissing).toEqual([]);
-      expect(empty.matchScore).toBe(99);
+      expect(empty.matchScore).toBe(100);
 
       // Disqualified job stays 0 and is excluded from scoredJobs counter
       const disqualified = byTitle("APC-50 Disqualified Job");
@@ -992,8 +1039,8 @@ describe("GET /api/jobs — below-threshold skill penalty, live threshold refres
       )!;
 
       expect(mixedBefore.missingSkills).toEqual([SKILL_KEYS.hardPartial]);
-      expect(mixedBefore.matchScore).toBe(58);
-      expect(allBelowBefore.matchScore).toBe(24);
+      expect(mixedBefore.matchScore).toBe(59);
+      expect(allBelowBefore.matchScore).toBe(25);
       expect(firstRun.summary).toEqual({
         threshold: 83,
         scoredJobs: 3,
@@ -1030,7 +1077,7 @@ describe("GET /api/jobs — below-threshold skill penalty, live threshold refres
         SKILL_KEYS.softPartial,
       ]);
       expect(mixedAfter.softSkillsMissing).toEqual([]);
-      expect(mixedAfter.matchScore).toBe(85);
+      expect(mixedAfter.matchScore).toBe(86);
       expect(mixedAfter.matchScore!).toBeGreaterThan(mixedBefore.matchScore!);
 
       expect(allBelowAfter.matchedSkills).toEqual([SKILL_KEYS.hardPartial]);
@@ -1039,12 +1086,12 @@ describe("GET /api/jobs — below-threshold skill penalty, live threshold refres
       expect(allBelowAfter.niceToHaveMissing).toEqual([]);
       expect(allBelowAfter.softSkillsMatched).toEqual([SKILL_KEYS.softPartial]);
       expect(allBelowAfter.softSkillsMissing).toEqual([]);
-      expect(allBelowAfter.matchScore).toBe(78);
+      expect(allBelowAfter.matchScore).toBe(79);
       expect(allBelowAfter.matchScore!).toBeGreaterThan(
         allBelowBefore.matchScore!,
       );
 
-      expect(emptyAfter.matchScore).toBe(99);
+      expect(emptyAfter.matchScore).toBe(100);
       expect(secondRun.summary).toEqual({
         threshold: 70,
         scoredJobs: 3,

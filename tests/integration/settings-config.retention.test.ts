@@ -5,11 +5,20 @@
 jest.mock("@/lib/auth/auth", () => ({ auth: jest.fn() }));
 jest.mock("@/lib/db/prisma", () => ({
   prisma: {
+    $transaction: jest.fn(),
     systemConfig: {
       findMany: jest.fn(),
       findUnique: jest.fn(),
       upsert: jest.fn(),
     },
+  },
+}));
+jest.mock("@/lib/logging/logger", () => ({
+  logger: {
+    info: jest.fn(),
+    error: jest.fn(),
+    warn: jest.fn(),
+    debug: jest.fn(),
   },
 }));
 
@@ -19,6 +28,7 @@ import { POST } from "@/app/api/settings/config/route";
 import { NextRequest } from "next/server";
 
 const mockAuth = auth as jest.Mock;
+const mockTransaction = prisma.$transaction as jest.Mock;
 const mockUpsert = prisma.systemConfig.upsert as jest.Mock;
 
 const post = (body: unknown) =>
@@ -33,6 +43,9 @@ describe("POST /api/settings/config jobRetentionDays validation (APC-53)", () =>
   beforeEach(() => {
     jest.clearAllMocks();
     mockUpsert.mockResolvedValue({});
+    mockTransaction.mockImplementation(
+      async (cb: (tx: typeof prisma) => Promise<unknown>) => cb(prisma),
+    );
   });
 
   it("persists a valid value (45)", async () => {
@@ -80,11 +93,20 @@ describe("POST /api/settings/config jobRetentionDays validation (APC-53)", () =>
     expect(mockUpsert).not.toHaveBeenCalled();
   });
 
-  it("keeps classifierConcurrency validation", async () => {
+  it("keeps classifierConcurrency validation with uniform 400 payload", async () => {
     mockAuth.mockResolvedValue({ user: { role: "ADMIN" } });
     const res = await post({ classifierConcurrency: 99, jobRetentionDays: 20 });
     expect(res.status).toBe(400);
-    expect((await res.json()).error).toMatch(/classifierConcurrency/);
+    expect(await res.json()).toEqual({
+      error: "Validation failed",
+      details: [
+        {
+          field: "classifierConcurrency",
+          message:
+            "Classification concurrency must be a whole number between 1 and 10",
+        },
+      ],
+    });
     expect(mockUpsert).not.toHaveBeenCalled();
   });
 });

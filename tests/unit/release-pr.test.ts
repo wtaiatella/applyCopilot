@@ -238,7 +238,9 @@ describe("release-pr — Phase 1 (US1: Strict Build Gate & Advisory Quality Visi
       expect(packageJson.scripts?.typecheck).toBe("tsc --noEmit");
       expect(packageJson.scripts?.build).toBe("next build");
       expect(packageJson.scripts?.lint).toBe("eslint");
-      expect(packageJson.scripts?.["test:coverage"]).toBe("jest --coverage");
+      expect(packageJson.scripts?.["test:coverage"]).toBe(
+        "jest --runInBand --coverage",
+      );
     });
 
     it("configures .github/workflows/ci.yml with development trigger, least-privilege read permission, step-level advisory checks, and blocking build gate (T003, FR-1..FR-4, AC.1, AC.2)", () => {

@@ -45,6 +45,16 @@ describe("FK Restrict backstop for listing deletion (APC-53, FR-11, AC-4)", () =
     const { userId, profileId } = await createFixtureUser("restrict-direct");
     userIds.push(userId);
 
+    const expectedConstraintByKind: Record<
+      "favorite" | "analysis" | "application" | "cv",
+      RegExp
+    > = {
+      favorite: /JobFavorite_jobListingId_fkey/,
+      analysis: /JobAnalysis_jobId_fkey/,
+      application: /(Application|CV)_jobListingId_fkey/,
+      cv: /CV_jobListingId_fkey/,
+    };
+
     for (const kind of ["favorite", "analysis", "application", "cv"] as const) {
       const listing = await createListing({
         portalId: PORTAL,
@@ -57,7 +67,8 @@ describe("FK Restrict backstop for listing deletion (APC-53, FR-11, AC-4)", () =
       await expect(
         prisma.jobListing.delete({ where: { id: listing.id } }),
       ).rejects.toMatchObject({
-        cause: { originalCode: expect.stringMatching(/^(23001|23503)$/) },
+        code: "P2003",
+        message: expect.stringMatching(expectedConstraintByKind[kind]),
       });
       expect(
         await prisma.jobListing.findUnique({ where: { id: listing.id } }),

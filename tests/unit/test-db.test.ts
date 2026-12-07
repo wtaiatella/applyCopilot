@@ -16,6 +16,9 @@ import {
   type TestEnv,
 } from "@/lib/testing/test-db";
 
+const TEST_ID = "abc123def456";
+const OUR_LABELED = `${TEST_ID} applycopilot-test-db\n`;
+
 const SECRET_URL =
   "postgresql://secretuser:s3cretpw@127.0.0.1:5434/applycopilot_test";
 
@@ -49,13 +52,14 @@ const isRmF = (c: Call) =>
   c.command === "docker" &&
   c.args[0] === "rm" &&
   c.args[1] === "-f" &&
-  c.args[2] === "applycopilot-test-db";
+  c.args[2] === TEST_ID;
 const isInspect = (c: Call) =>
   c.command === "docker" &&
   c.args[0] === "inspect" &&
   c.args[c.args.length - 1] === "applycopilot-test-db";
 const isMigrate = (c: Call) =>
-  c.command === "npx" && c.args.join(" ") === "prisma migrate deploy";
+  c.command === "npx" &&
+  c.args.join(" ") === "--no-install prisma migrate deploy";
 const isSeed = (c: Call) =>
   c.command === "npx" &&
   c.args[0] === "--no-install" &&
@@ -73,7 +77,7 @@ function makeDeps(
   // Default: the named container exists and carries OUR compose project label.
   const wrapped: Handler = (c) =>
     isInspect(c) && !opts.inspect
-      ? ok("applycopilot-test-db\n")
+      ? ok(OUR_LABELED)
       : isInspect(c)
         ? opts.inspect!(c)
         : (handler ?? (() => ok()))(c);
@@ -224,16 +228,20 @@ describe("assertSafeTestDatabaseUrl", () => {
     },
   );
 
-  it.each(["disable", "allow", "prefer", "require", "verify-ca", "verify-full"])(
-    "accepts sslmode %s",
-    (mode) => {
-      expect(
-        assertSafeTestDatabaseUrl(
-          `postgresql://u:p@127.0.0.1:5434/x_test?sslmode=${mode}`,
-        ).name,
-      ).toBe("x_test");
-    },
-  );
+  it.each([
+    "disable",
+    "allow",
+    "prefer",
+    "require",
+    "verify-ca",
+    "verify-full",
+  ])("accepts sslmode %s", (mode) => {
+    expect(
+      assertSafeTestDatabaseUrl(
+        `postgresql://u:p@127.0.0.1:5434/x_test?sslmode=${mode}`,
+      ).name,
+    ).toBe("x_test");
+  });
 
   it("refuses an unknown sslmode without echoing it", () => {
     let msg = "";
@@ -478,16 +486,19 @@ describe("prepareTestDatabase lifecycle", () => {
     ).rejects.toThrow(/TEST_DATABASE_URL is set \/ CI mode[\s\S]*not managed/);
   });
 
-  it("redacts raw and decoded password and username from migrate output", async () => {
-    const url = "postgresql://us%40er:p%40ss@127.0.0.1:5434/x_test";
+  it("redacts raw and decoded long password and username from migrate output", async () => {
+    const url = "postgresql://us%40ername:p%40sswrd@127.0.0.1:5434/x_test";
     const { deps } = makeDeps(
-      (c) => (isMigrate(c) ? fail("denied us%40er us@er p%40ss p@ss") : ok()),
+      (c) =>
+        isMigrate(c)
+          ? fail("denied us%40ername us@ername p%40sswrd p@sswrd")
+          : ok(),
       { env: { CI: "true" } },
     );
     const err = (await prepareTestDatabase(url, deps).catch(
       (e: Error) => e,
     )) as Error;
-    expect(err.message).not.toMatch(/us%40er|us@er|p%40ss|p@ss/);
+    expect(err.message).not.toMatch(/us%40ername|us@ername|p%40sswrd|p@sswrd/);
   });
 
   it("teardown runs down -v when managed", async () => {
@@ -498,7 +509,7 @@ describe("prepareTestDatabase lifecycle", () => {
 
   it("does not rm -f a same-named container with a different compose label (prepare)", async () => {
     const { deps, calls } = makeDeps(undefined, {
-      inspect: () => ok("someother\n"),
+      inspect: () => ok(`${TEST_ID} someother\n`),
     });
     await expect(
       prepareTestDatabase(TEST_DB_DEFAULT_URL, deps),
@@ -508,7 +519,9 @@ describe("prepareTestDatabase lifecycle", () => {
   });
 
   it("does not rm -f a container whose label is empty/lost (explicit down)", async () => {
-    const { deps, calls } = makeDeps(undefined, { inspect: () => ok("\n") });
+    const { deps, calls } = makeDeps(undefined, {
+      inspect: () => ok(`${TEST_ID} \n`),
+    });
     await expect(removeTestDatabase(deps)).rejects.toThrow(/NOT removed/);
     expect(calls.some(isRmF)).toBe(false);
   });
@@ -519,7 +532,7 @@ describe("prepareTestDatabase lifecycle", () => {
     });
     await removeTestDatabase(deps);
     expect(calls.some(isRmF)).toBe(false);
-    expect(logs.join("\n")).toMatch(/container removed/);
+    expect(logs.join("\n")).not.toMatch(/^Test DB container removed$/m);
   });
 
   it("inspects the compose project label before rm -f", async () => {
@@ -527,7 +540,7 @@ describe("prepareTestDatabase lifecycle", () => {
     await removeTestDatabase(deps);
     const inspect = calls.find(isInspect)!;
     expect(inspect.args).toContain(
-      '{{ index .Config.Labels "com.docker.compose.project" }}',
+      '{{.Id}} {{ index .Config.Labels "com.docker.compose.project" }}',
     );
     expect(calls.findIndex(isRmF)).toBeGreaterThan(calls.findIndex(isInspect));
   });
@@ -559,10 +572,144 @@ describe("prepareTestDatabase lifecycle", () => {
     await prepareTestDatabase(TEST_DB_DEFAULT_URL, { ...deps, runner: spy });
     expect(seen).toHaveLength(2);
     for (const env of seen) {
-      expect(Object.keys(env).filter((k) => k.startsWith("PG"))).toEqual([]);
+      expect(
+        Object.keys(env).filter((k) => k.toUpperCase().startsWith("PG")),
+      ).toEqual([]);
       expect(env.DATABASE_URL).toBe(TEST_DB_DEFAULT_URL);
       expect(env.KEEPME).toBe("1");
     }
+  });
+
+  it("scrubs PG* (any case/digits), DIRECT_URL, SHADOW_DATABASE_URL, PRISMA_*; input not mutated", async () => {
+    const seen: Array<Record<string, string | undefined>> = [];
+    const { runner } = makeRunner(() => ok());
+    const spy: CommandRunner = {
+      async run(command, args, options) {
+        if (command === "npx") seen.push({ ...(options?.env ?? {}) });
+        return runner.run(command, args, options);
+      },
+    };
+    const input: Record<string, string> = {
+      CI: "true",
+      PGSSLROOTCERT: "/x",
+      PGCONNECT_TIMEOUT: "1",
+      PGAPPNAME: "a",
+      PGTARGETSESSIONATTRS: "any",
+      PGGSSENCMODE: "disable",
+      pghost: "evil",
+      PG2THING: "1",
+      DIRECT_URL: "postgresql://x",
+      SHADOW_DATABASE_URL: "postgresql://y",
+      PRISMA_ENGINES_MIRROR: "http://m",
+      DATABASE_URL: "postgresql://dev",
+      PATH: "/bin",
+      KEEPME: "1",
+    };
+    const snapshot = { ...input };
+    const { deps } = makeDeps(undefined, { env: input });
+    await prepareTestDatabase(TEST_DB_DEFAULT_URL, { ...deps, runner: spy });
+    expect(input).toEqual(snapshot);
+    expect(seen).toHaveLength(2);
+    for (const env of seen) {
+      expect(Object.keys(env).sort()).toEqual(
+        ["CI", "DATABASE_URL", "KEEPME", "PATH"].sort(),
+      );
+      expect(env.DATABASE_URL).toBe(TEST_DB_DEFAULT_URL);
+    }
+  });
+
+  it("redaction keeps ordinary words for default secrets but masks URL and userinfo", async () => {
+    const { deps } = makeDeps(
+      (c) =>
+        isMigrate(c)
+          ? fail(
+              `postgresql ready; ${TEST_DB_DEFAULT_URL}; postgres:postgres@host; password=hunter2 PGPASSWORD=zzz`,
+            )
+          : ok(),
+      { env: { CI: "true" } },
+    );
+    const err = (await prepareTestDatabase(TEST_DB_DEFAULT_URL, deps).catch(
+      (e: Error) => e,
+    )) as Error;
+    expect(err.message).toContain("postgresql ready");
+    expect(err.message).not.toContain(TEST_DB_DEFAULT_URL);
+    expect(err.message).not.toContain("postgres:postgres@");
+    expect(err.message).not.toMatch(/hunter2|zzz/);
+  });
+
+  it("redacts short secrets in userinfo form (decoded and encoded)", async () => {
+    const url = "postgresql://us%40er:p%40ss@127.0.0.1:5434/x_test";
+    const { deps } = makeDeps(
+      (c) =>
+        isMigrate(c) ? fail("at us%40er:p%40ss@h and us@er:p@ss@h") : ok(),
+      { env: { CI: "true" } },
+    );
+    const err = (await prepareTestDatabase(url, deps).catch(
+      (e: Error) => e,
+    )) as Error;
+    expect(err.message).not.toMatch(/us%40er|us@er|p%40ss|p@ss/);
+  });
+
+  it("inspect daemon failure/timeout throws (not treated as absent) and nothing is removed", async () => {
+    const { deps, calls } = makeDeps(undefined, {
+      inspect: () => fail("Cannot connect to the Docker daemon", 1),
+    });
+    await expect(removeTestDatabase(deps)).rejects.toThrow(
+      /docker inspect .* failed \(exit 1\).*Docker daemon/,
+    );
+    expect(calls.some(isRmF)).toBe(false);
+    const t = makeDeps(undefined, { inspect: () => fail("timed out", -1) });
+    await expect(removeTestDatabase(t.deps)).rejects.toThrow(/exit -1/);
+  });
+
+  it("docker rm -f failure throws with masked stderr", async () => {
+    const { deps } = makeDeps((c) =>
+      isRmF(c) ? fail("denied postgres://u:pw@h/db", 1) : ok(),
+    );
+    const err = (await removeTestDatabase(deps).catch(
+      (e: Error) => e,
+    )) as Error;
+    expect(err.message).toMatch(/docker rm -f .* failed \(exit 1\)/);
+    expect(err.message).not.toContain("pw@");
+  });
+
+  it("rm -f uses the inspected container id; removal logs 'Test DB container removed'", async () => {
+    const { deps, calls, logs } = makeDeps();
+    await removeTestDatabase(deps);
+    expect(calls.find((c) => c.args[0] === "rm")!.args).toEqual([
+      "rm",
+      "-f",
+      TEST_ID,
+    ]);
+    expect(logs).toContain("Test DB container removed");
+  });
+
+  it("removeManaged order: compose down -v, inspect, rm -f", async () => {
+    const { deps, calls } = makeDeps();
+    await teardownTestDatabase(deps);
+    const iDown = calls.findIndex(isDown);
+    const iInspect = calls.findIndex(isInspect);
+    const iRm = calls.findIndex(isRmF);
+    expect(iDown).toBeGreaterThan(-1);
+    expect(iInspect).toBeGreaterThan(iDown);
+    expect(iRm).toBeGreaterThan(iInspect);
+  });
+
+  it("label mismatch on the teardown path gives the same clear message", async () => {
+    const { deps, calls } = makeDeps(undefined, {
+      inspect: () => ok(`${TEST_ID} other\n`),
+    });
+    await expect(teardownTestDatabase(deps)).rejects.toThrow(
+      /does not belong to compose project .*NOT removed/,
+    );
+    expect(calls.some(isRmF)).toBe(false);
+  });
+
+  it("absent via 'No such container' proceeds in explicit down", async () => {
+    const { deps } = makeDeps(undefined, {
+      inspect: () => fail("Error: No such container: applycopilot-test-db", 1),
+    });
+    await expect(removeTestDatabase(deps)).resolves.toBeUndefined();
   });
 
   it("teardown throws when down -v fails", async () => {

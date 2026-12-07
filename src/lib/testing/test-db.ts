@@ -44,7 +44,10 @@ const FORBIDDEN_PORTS: ReadonlySet<string> = new Set(["5432", "5433"]);
  * database, ...) is applied by pg/Prisma OVER the URL authority and would let
  * a connection escape the validated host/port/db.
  */
-const ALLOWED_QUERY_PARAMS: ReadonlySet<string> = new Set(["schema", "sslmode"]);
+const ALLOWED_QUERY_PARAMS: ReadonlySet<string> = new Set([
+  "schema",
+  "sslmode",
+]);
 const ALLOWED_PROTOCOLS: ReadonlySet<string> = new Set([
   "postgres:",
   "postgresql:",
@@ -311,25 +314,54 @@ function composeArgs(deps: TestDbLifecycleDeps, ...rest: string[]): string[] {
   ];
 }
 
-/** Strip the URL, its password and its username from text before it is shown. */
+/** Secrets shorter than this are only redacted in structured (userinfo/password=) forms. */
+const MIN_BARE_SECRET_LENGTH = 6;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Strip the URL, its password and its username from text before it is shown.
+ * Short/default secrets (e.g. "postgres") are NOT replaced as bare substrings,
+ * only in `user:pass@` / `password=` forms or as a whole token, so ordinary
+ * words ("postgresql") survive.
+ */
 function redact(text: string, url: string): string {
   let out = text.split(url).join("<test-database-url>");
+  out = out.replace(/\b(PGPASSWORD|password)=\S+/gi, "$1=***");
   try {
     const { password, username } = new URL(url);
-    // Raw (as written, possibly percent-encoded) and decoded forms.
-    const secrets = new Set<string>();
-    for (const raw of [password, username]) {
-      if (!raw) continue;
-      secrets.add(raw);
+    const forms = (raw: string): string[] => {
+      const list = [raw];
       try {
-        secrets.add(decodeURIComponent(raw));
+        list.push(decodeURIComponent(raw));
       } catch {
         // malformed escape: the raw form is still stripped
       }
+      return list;
+    };
+    const users = username ? forms(username) : [];
+    const passwords = password ? forms(password) : [];
+    for (const u of users) {
+      for (const p of passwords) {
+        out = out.split(`${u}:${p}@`).join("***:***@");
+      }
+      out = out.split(`${u}@`).join("***@");
     }
+    for (const p of passwords) out = out.split(`:${p}@`).join(":***@");
     // Longest first so a secret containing another is fully removed.
-    for (const secret of [...secrets].sort((a, b) => b.length - a.length)) {
-      out = out.split(secret).join("***");
+    const secrets = [...new Set([...users, ...passwords])]
+      .filter((s) => s.length >= MIN_BARE_SECRET_LENGTH)
+      .sort((a, b) => b.length - a.length);
+    for (const secret of secrets) {
+      out = out.replace(
+        new RegExp(
+          `(?<![A-Za-z0-9])${escapeRegExp(secret)}(?![A-Za-z0-9])`,
+          "g",
+        ),
+        "***",
+      );
     }
   } catch {
     // unparsable URL was already rejected by the guard
@@ -341,10 +373,26 @@ const NO_FALLBACK = "No fallback database is used.";
 
 type NamedContainerOutcome = "absent" | "removed" | "foreign";
 
+function dockerFailure(what: string, result: CommandResult): Error {
+  return new Error(
+    `${what} failed (exit ${result.code}): ${redactGeneric(result.stderr)}`,
+  );
+}
+
+/** Bounded docker stderr with any URL userinfo or password= value masked. */
+function redactGeneric(text: string): string {
+  return text
+    .replace(/:\/\/[^/\s@]*@/g, "://***@")
+    .replace(/\b(PGPASSWORD|password)=\S+/gi, "$1=***")
+    .trim()
+    .slice(0, 500);
+}
+
 /**
  * Force-remove the fixed-name container ONLY if its compose project label is
- * ours. A same-named container from anywhere else is left alone ("foreign").
- * Never throws; an inspect failure means there is nothing to remove.
+ * ours, pinned to the inspected container id. A same-named container from
+ * anywhere else is left alone ("foreign"). "absent" only when inspect reports
+ * the container does not exist; any other inspect/rm failure throws.
  */
 async function removeNamedContainerIfOurs(
   deps: TestDbLifecycleDeps,
@@ -354,18 +402,25 @@ async function removeNamedContainerIfOurs(
     [
       "inspect",
       "--format",
-      '{{ index .Config.Labels "com.docker.compose.project" }}',
+      '{{.Id}} {{ index .Config.Labels "com.docker.compose.project" }}',
       TEST_DB_CONTAINER_NAME,
     ],
     { env: deps.env, cwd: deps.cwd, timeoutMs: 30_000 },
   );
-  if (inspect.code !== 0) return "absent";
-  if (inspect.stdout.trim() !== TEST_DB_COMPOSE_PROJECT) return "foreign";
-  await deps.runner.run("docker", ["rm", "-f", TEST_DB_CONTAINER_NAME], {
+  if (inspect.code !== 0) {
+    if (/No such (object|container)/i.test(inspect.stderr)) return "absent";
+    throw dockerFailure(`docker inspect ${TEST_DB_CONTAINER_NAME}`, inspect);
+  }
+  const [id = "", label = ""] = inspect.stdout.trim().split(/\s+/);
+  if (!id || label !== TEST_DB_COMPOSE_PROJECT) return "foreign";
+  const rm = await deps.runner.run("docker", ["rm", "-f", id], {
     env: deps.env,
     cwd: deps.cwd,
     timeoutMs: 60_000,
   });
+  if (rm.code !== 0) {
+    throw dockerFailure(`docker rm -f ${TEST_DB_CONTAINER_NAME}`, rm);
+  }
   return "removed";
 }
 
@@ -378,7 +433,7 @@ function foreignContainerMessage(): string {
   );
 }
 
-/** Never throws; a non-zero exit is ignored (nothing to clean is normal). */
+/** compose down exit code is ignored (nothing to clean is normal); a failing inspect/rm throws. */
 async function bestEffortCleanup(
   deps: TestDbLifecycleDeps,
 ): Promise<NamedContainerOutcome> {
@@ -392,10 +447,27 @@ async function bestEffortCleanup(
   return removeNamedContainerIfOurs(deps);
 }
 
-/** Child-process env: PG* libpq variables removed so they cannot redirect Prisma/seed. */
+/** Variables (upper-cased) that could redirect Prisma/seed away from DATABASE_URL. */
+const REDIRECT_ENV_KEYS: ReadonlySet<string> = new Set([
+  "DIRECT_URL",
+  "SHADOW_DATABASE_URL",
+]);
+
+/**
+ * Child-process env: libpq PG* variables (any case), DIRECT_URL,
+ * SHADOW_DATABASE_URL and PRISMA_* removed so they cannot redirect
+ * Prisma/seed. Returns a new object; the input is never mutated.
+ */
 function scrubPgEnv(env: TestEnv): TestEnv {
   return Object.fromEntries(
-    Object.entries(env).filter(([key]) => !/^PG[A-Z_]*$/.test(key)),
+    Object.entries(env).filter(([key]) => {
+      const upper = key.toUpperCase();
+      return !(
+        upper.startsWith("PG") ||
+        upper.startsWith("PRISMA_") ||
+        REDIRECT_ENV_KEYS.has(upper)
+      );
+    }),
   );
 }
 
@@ -503,7 +575,11 @@ export async function prepareTestDatabase(
 
     const childEnv = { ...scrubPgEnv(deps.env), DATABASE_URL: url };
     const steps: Array<[string, string[], string]> = [
-      ["npx", ["prisma", "migrate", "deploy"], "prisma migrate deploy"],
+      [
+        "npx",
+        ["--no-install", "prisma", "migrate", "deploy"],
+        "prisma migrate deploy",
+      ],
       [
         "npx",
         ["--no-install", "tsx", "prisma/seed.test.ts"],
@@ -594,8 +670,12 @@ async function removeManaged(deps: TestDbLifecycleDeps): Promise<void> {
       `docker compose down -v failed (exit ${down.code}).\n${down.stderr.trim()}`,
     );
   }
-  if ((await removeNamedContainerIfOurs(deps)) === "foreign") {
-    throw new Error(foreignContainerMessage());
-  }
-  deps.log("Test DB container removed");
+  const outcome = await removeNamedContainerIfOurs(deps);
+  if (outcome === "foreign") throw new Error(foreignContainerMessage());
+  // "absent": compose down -v (exit 0) already removed it; no stray container left.
+  deps.log(
+    outcome === "removed"
+      ? "Test DB container removed"
+      : "Test DB container removed (by compose down -v; no stray container found)",
+  );
 }

@@ -21,6 +21,8 @@ import JobCard from "./JobCard";
 import JobDetailsPanel from "./JobDetailsPanel";
 import { useProfileContext } from "@/contexts/ProfileContext";
 import type { SalaryPeriod } from "@/lib/salary/salary";
+import type { MatchBreakdown } from "@/types/matching";
+import type { UserPreferencesDTO } from "@/types/profile";
 
 const { Text, Title } = Typography;
 
@@ -63,6 +65,8 @@ export interface Job {
   disqualified?: boolean;
   disqualifyReason?: string | null;
   jobFacts?: JobFactsSummary | null;
+  matchBreakdown?: MatchBreakdown | null;
+  candidatePreferences?: UserPreferencesDTO | null;
   favorite?: boolean;
 }
 
@@ -262,7 +266,10 @@ export default function JobList() {
         {/* Right Side: Selected Job Detail (Col-span 7) */}
         <div className="lg:col-span-7 h-full min-h-0 overflow-y-auto pr-2 scrollbar-thin scrollbar-thumb-zinc-800 scrollbar-track-transparent">
           {selectedJob ? (
-            <JobDetailsPanel job={selectedJob} />
+            <JobDetailsPanel
+              job={selectedJob}
+              candidatePreferences={selectedJob.candidatePreferences ?? null}
+            />
           ) : (
             <div className="h-full flex flex-col items-center justify-center text-center p-8 bg-zinc-950/10 border border-zinc-900/60 rounded-2xl border-dashed">
               <Sparkles

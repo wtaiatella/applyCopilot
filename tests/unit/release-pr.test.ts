@@ -261,7 +261,7 @@ describe("release-pr — Phase 1 (US1: Strict Build Gate & Advisory Quality Visi
 
       // FR-2 & AC.1: Step-level continue-on-error: true on advisory steps (migrate, lint, typecheck, test)
       expect(workflowYaml).toMatch(
-        /id:\s*migrate[\s\S]*?continue-on-error:\s*true[\s\S]*?run:\s*npx prisma migrate deploy/,
+        /id:\s*migrate[\s\S]*?continue-on-error:\s*true[\s\S]*?run:\s*npm run test:db:prepare/,
       );
       expect(workflowYaml).toMatch(
         /id:\s*lint[\s\S]*?continue-on-error:\s*true[\s\S]*?run:\s*npm run lint/,

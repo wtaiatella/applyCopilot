@@ -14,6 +14,7 @@ import {
 import JobList, { type Job } from "@/components/jobs/JobList";
 import { ProfileProvider, useProfileContext } from "@/contexts/ProfileContext";
 import { ProfileService } from "@/services/profileService";
+import { MATCH_WEIGHTS } from "@/types/matching";
 
 // Polyfill MessageChannel for jsdom
 if (typeof global.MessageChannel === "undefined") {
@@ -107,6 +108,37 @@ function buildJob(overrides: Partial<Job> & { id: string }): Job {
     matchScore: 88,
     matchedSkills: ["React", "Go"],
     missingSkills: [],
+    jobFacts: {
+      niceToHave: [],
+      softSkills: [],
+      seniority: "senior",
+      yearsExperienceMin: 5,
+      workMode: "remote",
+      isWorldwide: true,
+      requiresUsWorkAuth: false,
+      providesRelocationVisa: null,
+      employmentType: "permanent",
+      salaryMin: null,
+      salaryMax: null,
+      currency: null,
+    },
+    matchBreakdown: {
+      weights: MATCH_WEIGHTS,
+      dimensions: {
+        mustHave: 100,
+        niceToHave: 100,
+        softSkills: 100,
+        seniority: 100,
+        preferences: 100,
+        salary: 100,
+      },
+      salaryFit: {
+        comparable: false,
+        inferred: false,
+        reason: "NO_JOB_AMOUNT",
+      },
+      matchedExcludeKeywords: [],
+    },
     ...overrides,
   };
 }

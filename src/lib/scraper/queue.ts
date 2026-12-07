@@ -120,15 +120,17 @@ export async function enqueueDeepTasks() {
 // purposeless, but it is not): handleRateLimitFailure (engine.ts, HTTP 429 path)
 // pushes a retried task's createdAt into the future as its backoff delay, so
 // this clause defers backed-off tasks until that time passes. "createdAt" is a
-// UTC `timestamp` (no zone), so it must be compared against
-// `now() AT TIME ZONE 'UTC'`; a plain `now()` is skewed by the DB session
-// TimeZone offset and hides or releases tasks at the wrong time.
+// UTC `timestamp(3)` (no zone), so it must be compared against
+// `(now() AT TIME ZONE 'UTC')::timestamp(3)`: a plain `now()` is skewed by the
+// DB session TimeZone offset, and uncast microsecond `now()` can be up to 0.5ms
+// behind a just-inserted row whose `DEFAULT CURRENT_TIMESTAMP` rounded half-up
+// to the next millisecond.
 export async function pickNextPendingTaskId(): Promise<string | null> {
   const picked = await prisma.$queryRaw<Array<{ id: string }>>`
     SELECT t."id"
     FROM "ScrapeTask" t
     WHERE t."status" = 'PENDING'
-      AND t."createdAt" <= (now() AT TIME ZONE 'UTC')
+      AND t."createdAt" <= (now() AT TIME ZONE 'UTC')::timestamp(3)
     ORDER BY COALESCE(
       (SELECT MAX(COALESCE(jl."postedAt", jl."createdAt"))
        FROM "JobListing" jl

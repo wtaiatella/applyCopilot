@@ -12,6 +12,7 @@ import { SkillKind } from "@prisma/client";
 import type { ProfileFacts } from "@/lib/validation/profileFactsSchema";
 import type { JobFacts } from "@/lib/validation/jobFactsSchema";
 import type { UserPreferencesDTO } from "@/types/profile";
+import type { MatchBreakdown } from "@/types/matching";
 import { logger } from "@/lib/logging/logger";
 import { parseDays } from "@/lib/jobs/parse-days";
 import { compareScoredJobs } from "@/lib/jobs/ordering";
@@ -67,6 +68,8 @@ interface ScoredJob {
   softSkillsMissing: string[];
   disqualified: boolean;
   disqualifyReason: string | null;
+  matchBreakdown: MatchBreakdown | null;
+  candidatePreferences: UserPreferencesDTO;
 }
 
 export async function GET(request: Request) {
@@ -210,6 +213,8 @@ export async function GET(request: Request) {
       currencyMismatch: 0,
       noPreference: 0,
       noJobAmount: 0,
+      salaryScore100: 0,
+      salaryScore50: 0,
     };
     const collectSalaryFit = (fit: SalaryFit): void => {
       switch (fit.reason) {
@@ -285,6 +290,11 @@ export async function GET(request: Request) {
             result.niceToHaveMissing.length;
           skillScoringCounters.penalizedSoftSkills +=
             result.softSkillsMissing.length;
+          if (result.breakdown.dimensions.salary === 50) {
+            salaryCounters.salaryScore50++;
+          } else {
+            salaryCounters.salaryScore100++;
+          }
         }
         return {
           ...job,
@@ -297,6 +307,8 @@ export async function GET(request: Request) {
           softSkillsMissing: result.softSkillsMissing,
           disqualified: result.disqualified,
           disqualifyReason: result.disqualifyReason,
+          matchBreakdown: result.breakdown,
+          candidatePreferences: preferences,
         };
       }
 
@@ -313,6 +325,8 @@ export async function GET(request: Request) {
         softSkillsMissing: [],
         disqualified: false,
         disqualifyReason: null,
+        matchBreakdown: null,
+        candidatePreferences: preferences,
       };
     });
 
@@ -372,6 +386,8 @@ export async function GET(request: Request) {
       softSkillsMissing: job.softSkillsMissing,
       disqualified: job.disqualified,
       disqualifyReason: job.disqualifyReason,
+      matchBreakdown: job.matchBreakdown,
+      candidatePreferences: job.candidatePreferences,
       favorite: favoritedJobIds.has(job.id),
       jobFacts: job.jobFacts
         ? {

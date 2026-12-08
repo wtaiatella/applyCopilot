@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { Suspense } from "react";
 import { ProfileProvider, useProfileContext } from "@/contexts/ProfileContext";
 import { CVUploader } from "@/components/profile/CVUploader";
 import ProfileTabs from "@/components/profile/ProfileTabs";
@@ -29,7 +29,15 @@ function ProfileContent() {
       />
 
       {/* Profile Form Tabs */}
-      <ProfileTabs />
+      <Suspense
+        fallback={
+          <div className="flex h-64 items-center justify-center text-zinc-400">
+            Loading profile tabs...
+          </div>
+        }
+      >
+        <ProfileTabs />
+      </Suspense>
     </div>
   );
 }

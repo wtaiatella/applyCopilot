@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef } from "react";
+import { useSearchParams } from "next/navigation";
 import { Tabs, Form, Button, Tooltip, Badge, notification } from "antd";
 import {
   CloudSyncOutlined,
@@ -51,7 +52,32 @@ function SaveStatusIndicator({ status }: { status: SaveStatus }) {
   );
 }
 
+const VALID_TAB_KEYS = new Set([
+  "basic",
+  "experience",
+  "education",
+  "projects",
+  "skills",
+  "references",
+  "preferences",
+]);
+
+function resolveTabKey(tabParam: string | null): string {
+  return tabParam && VALID_TAB_KEYS.has(tabParam) ? tabParam : "basic";
+}
+
 export default function ProfileTabs() {
+  const searchParams = useSearchParams();
+  const urlTab = resolveTabKey(searchParams?.get("tab") ?? null);
+  const [selectedTab, setSelectedTab] = useState<string | null>(null);
+  const [lastUrlTab, setLastUrlTab] = useState<string>(urlTab);
+
+  if (urlTab !== lastUrlTab) {
+    setLastUrlTab(urlTab);
+    setSelectedTab(null);
+  }
+
+  const activeTab = selectedTab ?? urlTab;
   const {
     profile,
     loading,
@@ -369,7 +395,8 @@ export default function ProfileTabs() {
       </div>
 
       <Tabs
-        defaultActiveKey="basic"
+        activeKey={activeTab}
+        onChange={setSelectedTab}
         items={tabItems}
         type="card"
         className="profile-tabs text-white"

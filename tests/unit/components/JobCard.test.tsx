@@ -3,7 +3,7 @@
  */
 import "@testing-library/jest-dom";
 import React from "react";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import JobCard, { type JobCardProps } from "@/components/jobs/JobCard";
 
 const baseJob: JobCardProps["job"] = {
@@ -73,6 +73,75 @@ describe("JobCard", () => {
       />,
     );
     expect(screen.getByText("Sync Profile")).toBeInTheDocument();
+  });
+
+  it("renders high-contrast active border, accent indicator, and ARIA semantics when selected", () => {
+    const { container, rerender } = render(
+      <JobCard job={baseJob} isSelected={false} onClick={() => {}} />,
+    );
+
+    const unselectedCard = container.querySelector(".ant-card");
+    expect(unselectedCard).not.toBeNull();
+    expect(unselectedCard).toHaveAttribute("aria-selected", "false");
+    expect(unselectedCard).not.toHaveAttribute("aria-current");
+    expect(screen.queryByTestId("job-card-active-indicator")).not.toBeInTheDocument();
+
+    rerender(<JobCard job={baseJob} isSelected={true} onClick={() => {}} />);
+
+    const selectedCard = container.querySelector(".ant-card");
+    expect(selectedCard).not.toBeNull();
+    expect(selectedCard).toHaveAttribute("aria-selected", "true");
+    expect(selectedCard).toHaveAttribute("aria-current", "true");
+    expect(selectedCard!.className).toEqual(expect.stringContaining("border-blue-400"));
+    expect(selectedCard!.className).toEqual(expect.stringContaining("ring-2"));
+    expect(selectedCard!.className).toEqual(expect.stringContaining("bg-blue-950/40"));
+    expect(screen.getByTestId("job-card-active-indicator")).toBeInTheDocument();
+  });
+
+  it("keeps full outer opacity on selected disqualified cards and moves muting to inner wrapper", () => {
+    const { container } = render(
+      <JobCard
+        job={{
+          ...baseJob,
+          matchScore: 0,
+          disqualified: true,
+          disqualifyReason: "Requires US work authorization",
+        }}
+        isSelected={true}
+        onClick={() => {}}
+      />,
+    );
+
+    const card = container.querySelector(".ant-card");
+    expect(card).not.toBeNull();
+    expect(card).toHaveAttribute("aria-selected", "true");
+    expect(card!.className).toEqual(expect.stringContaining("border-blue-400"));
+    expect(card!.className).not.toEqual(expect.stringContaining("opacity-60"));
+    expect(card!.className).not.toEqual(expect.stringContaining("grayscale"));
+    expect(screen.getByTestId("job-card-active-indicator")).toBeInTheDocument();
+
+    const innerMutedWrapper = card!.querySelector(".opacity-75");
+    expect(innerMutedWrapper).not.toBeNull();
+  });
+
+  it("supports keyboard Enter and Space selection on the card without hijacking inner buttons", () => {
+    const handleClick = jest.fn();
+    const { container } = render(
+      <JobCard job={baseJob} isSelected={false} onClick={handleClick} />,
+    );
+
+    const card = container.querySelector(".ant-card")!;
+    expect(card).toHaveAttribute("tabindex", "0");
+
+    fireEvent.keyDown(card, { key: "Enter" });
+    expect(handleClick).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(card, { key: " " });
+    expect(handleClick).toHaveBeenCalledTimes(2);
+
+    const favoriteBtn = screen.getByRole("button", { name: "Add to favorites" });
+    fireEvent.keyDown(favoriteBtn, { key: "Enter" });
+    expect(handleClick).toHaveBeenCalledTimes(2);
   });
 });
 

@@ -30,7 +30,12 @@ Object.defineProperty(window, "matchMedia", {
   })),
 });
 
-const makeJob = (id: string, title: string, company: string): Job => ({
+const makeJob = (
+  id: string,
+  title: string,
+  company: string,
+  hidden = false,
+): Job => ({
   id,
   portalId: "portal-1",
   externalJobId: `ext-${id}`,
@@ -44,7 +49,7 @@ const makeJob = (id: string, title: string, company: string): Job => ({
   createdAt: "2026-12-01T00:00:00.000Z",
   matchScore: 85,
   matchedSkills: ["TypeScript"],
-  hidden: false,
+  hidden,
 });
 
 const jobsFixture: Job[] = [
@@ -264,5 +269,217 @@ describe("JobList — Hide, 5s Undo & Error Rollback (APC-55 US1)", () => {
     expect(within(cards[0] as HTMLElement).getByText("Alpha Corp")).toBeInTheDocument();
     // Selected job-1 is restored in JobDetailsPanel
     expect(screen.getAllByText("Senior Frontend Engineer").length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("rolls back Undo restoration and advances selection when Undo PUT fails", async () => {
+    const spyMessageError = jest.fn();
+    jest.spyOn(App, "useApp").mockReturnValue({
+      notification: { open: jest.fn(), destroy: jest.fn() } as never,
+      message: { error: spyMessageError } as never,
+      modal: {} as never,
+    });
+
+    const spyNotificationOpen = jest.fn();
+    jest.spyOn(App, "useApp").mockReturnValue({
+      notification: { open: spyNotificationOpen, destroy: jest.fn() } as never,
+      message: { error: spyMessageError } as never,
+      modal: {} as never,
+    });
+
+    setupFetch(jobsFixture, (_url, init) => {
+      const parsed = JSON.parse(String(init?.body ?? "{}")) as {
+        hidden?: boolean;
+      };
+      if (parsed.hidden === false) {
+        return Promise.resolve({
+          ok: false,
+          statusText: "Internal Server Error",
+          json: () => Promise.resolve({ error: "Internal server error" }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            jobListingId: "job-1",
+            hidden: true,
+            clearedFavorite: false,
+          }),
+      });
+    });
+
+    render(<JobList />);
+
+    await waitFor(() => {
+      expect(screen.getAllByText("Alpha Corp").length).toBeGreaterThanOrEqual(1);
+    });
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Hide job" })[0]);
+
+    await waitFor(() => {
+      expect(spyNotificationOpen).toHaveBeenCalledTimes(1);
+    });
+
+    const openArg = spyNotificationOpen.mock.calls[0][0] as {
+      btn: React.ReactElement<{ onClick: () => void }>;
+    };
+    openArg.btn.props.onClick();
+
+    await waitFor(() => {
+      expect(spyMessageError).toHaveBeenCalledWith(
+        "Failed to update job visibility. Please try again.",
+      );
+    });
+
+    // Job-1 is removed again after Undo failure and Job-2 is selected
+    await waitFor(() => {
+      expect(screen.queryByText("Alpha Corp")).not.toBeInTheDocument();
+    });
+    expect(screen.getAllByText("Staff Backend Engineer").length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe("JobList — Visibility Filter & Unhide Flow (APC-55 US3)", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  const hiddenJobsFixture: Job[] = [
+    makeJob("hid-1", "Hidden Principal Engineer", "Delta Labs", true),
+    makeJob("hid-2", "Hidden Platform Architect", "Epsilon IO", true),
+  ];
+
+  const setupVisibilityFetch = (hiddenJobs: Job[] = hiddenJobsFixture) => {
+    global.fetch = jest.fn().mockImplementation((url: string) => {
+      if (typeof url === "string" && url.startsWith("/api/jobs?")) {
+        const isHiddenQuery = url.includes("visibility=hidden");
+        return Promise.resolve({
+          ok: true,
+          statusText: "OK",
+          json: () => Promise.resolve(isHiddenQuery ? hiddenJobs : jobsFixture),
+        });
+      }
+      if (typeof url === "string" && url.endsWith("/analyze")) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ cached: false }),
+        });
+      }
+      if (typeof url === "string" && url.endsWith("/hidden")) {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              jobListingId: "hid-1",
+              hidden: false,
+              clearedFavorite: false,
+            }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({}),
+      });
+    }) as jest.Mock;
+  };
+
+  it("defaults Visibility to Active, waits for Update Job List before fetching Hidden, and unhides with auto-advance", async () => {
+    const spyNotificationOpen = jest.fn();
+    jest.spyOn(App, "useApp").mockReturnValue({
+      notification: { open: spyNotificationOpen, destroy: jest.fn() } as never,
+      message: { error: jest.fn() } as never,
+      modal: {} as never,
+    });
+
+    setupVisibilityFetch();
+    render(<JobList />);
+
+    await waitFor(() => {
+      expect(screen.getAllByText("Alpha Corp").length).toBeGreaterThanOrEqual(1);
+    });
+
+    // Initial fetch requested visibility=active
+    expect(global.fetch).toHaveBeenCalledWith(
+      expect.stringContaining("visibility=active"),
+    );
+
+    // Open Visibility <Select> and choose "Hidden"
+    const visibilitySelect = screen.getByRole("combobox", {
+      name: "Visibility",
+    });
+    fireEvent.mouseDown(visibilitySelect);
+    const hiddenOption = await screen.findByText("Hidden");
+    fireEvent.click(hiddenOption);
+
+    // Changing the dropdown must NOT fetch yet (appliedVisibility remains active)
+    const jobsFetchCallsBeforeRefresh = (
+      global.fetch as jest.Mock
+    ).mock.calls.filter(
+      (c) => typeof c[0] === "string" && c[0].startsWith("/api/jobs?"),
+    );
+    expect(jobsFetchCallsBeforeRefresh).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "Hide job" }).length).toBeGreaterThanOrEqual(1);
+
+    // Click "Update Job List" to apply the Hidden filter
+    fireEvent.click(screen.getByRole("button", { name: /Update Job List/i }));
+
+    await waitFor(() => {
+      expect(screen.getAllByText("Delta Labs").length).toBeGreaterThanOrEqual(1);
+    });
+    expect(global.fetch).toHaveBeenCalledWith(
+      expect.stringContaining("visibility=hidden"),
+    );
+
+    // Cards and detail header show "Unhide job"
+    const unhideButtons = screen.getAllByRole("button", { name: "Unhide job" });
+    expect(unhideButtons.length).toBeGreaterThanOrEqual(2);
+
+    // Click Unhide on the first hidden job
+    fireEvent.click(unhideButtons[0]);
+
+    // hid-1 disappears immediately and hid-2 is auto-selected; no Undo toast for Unhide
+    await waitFor(() => {
+      expect(screen.queryByText("Delta Labs")).not.toBeInTheDocument();
+    });
+    expect(screen.getAllByText("Hidden Platform Architect").length).toBeGreaterThanOrEqual(2);
+    expect(global.fetch).toHaveBeenCalledWith(
+      "/api/jobs/hid-1/hidden",
+      expect.objectContaining({
+        method: "PUT",
+        body: JSON.stringify({ hidden: false }),
+      }),
+    );
+    expect(spyNotificationOpen).not.toHaveBeenCalled();
+  });
+
+  it("renders the contextual Hidden empty state when Hidden mode returns zero listings", async () => {
+    setupVisibilityFetch([]);
+    render(
+      <App>
+        <JobList />
+      </App>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByText("Alpha Corp").length).toBeGreaterThanOrEqual(1);
+    });
+
+    const visibilitySelect = screen.getByRole("combobox", {
+      name: "Visibility",
+    });
+    fireEvent.mouseDown(visibilitySelect);
+    fireEvent.click(await screen.findByText("Hidden"));
+    fireEvent.click(screen.getByRole("button", { name: /Update Job List/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("No hidden job listings match your current filters."),
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByText("No Job Selected")).toBeInTheDocument();
   });
 });

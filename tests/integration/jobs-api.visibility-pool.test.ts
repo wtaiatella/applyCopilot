@@ -3,6 +3,7 @@
  */
 import "dotenv/config";
 import { GET as getJobsHandler } from "@/app/api/jobs/route";
+import { PUT as putJobHiddenHandler } from "@/app/api/jobs/[id]/hidden/route";
 import { prisma, pool } from "@/lib/db/prisma";
 import { auth } from "@/lib/auth/auth";
 import { getJobsWithSimilarity, STAGE1_POOL_SIZE } from "@/lib/db/job-query";
@@ -14,6 +15,7 @@ jest.mock("@/lib/auth/auth", () => ({ auth: jest.fn() }));
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const daysAhead = (n: number) => new Date(Date.now() + n * DAY_MS);
+const daysAgo = (n: number) => new Date(Date.now() - n * DAY_MS);
 
 function makeVector(bias: number): string {
   const vec = new Array(EMBEDDING_DIMENSION).fill(0.1);
@@ -301,5 +303,154 @@ describe("GET /api/jobs — visibility filtering & pre-300-cap exclusion (APC-55
     expect(resB.status).toBe(200);
     const bodyB = (await resB.json()) as ApiJob[];
     expect(bodyB).toEqual([]);
+  });
+
+  it("respects days preset (including all) and minMatch when visibility=hidden", async () => {
+    const vecStr = makeVector(0.9);
+    const weakFacts = {
+      ...baseFacts,
+      mustHave: ["apc55-missing-skill-a", "apc55-missing-skill-b"],
+    };
+
+    const recentHigh = await prisma.jobListing.create({
+      data: {
+        portalId,
+        externalJobId: `vis-filter-recent-high-${runId}`,
+        title: "Hidden Recent High",
+        company: "Visibility Test Co",
+        url: `https://example.com/vis-filter-recent-high-${runId}`,
+        isFullDescriptionFetched: true,
+        classificationStatus: "COMPLETED",
+        postedAt: daysAgo(2),
+      },
+    });
+    const oldHigh = await prisma.jobListing.create({
+      data: {
+        portalId,
+        externalJobId: `vis-filter-old-high-${runId}`,
+        title: "Hidden Old High",
+        company: "Visibility Test Co",
+        url: `https://example.com/vis-filter-old-high-${runId}`,
+        isFullDescriptionFetched: true,
+        classificationStatus: "COMPLETED",
+        postedAt: daysAgo(20),
+      },
+    });
+    const recentLow = await prisma.jobListing.create({
+      data: {
+        portalId,
+        externalJobId: `vis-filter-recent-low-${runId}`,
+        title: "Hidden Recent Low",
+        company: "Visibility Test Co",
+        url: `https://example.com/vis-filter-recent-low-${runId}`,
+        isFullDescriptionFetched: true,
+        classificationStatus: "COMPLETED",
+        postedAt: daysAgo(2),
+      },
+    });
+
+    const extraIds = [recentHigh.id, oldHigh.id, recentLow.id];
+
+    try {
+      await prisma.$executeRawUnsafe(
+        `UPDATE "JobListing" SET embedding = $1::vector, "jobFacts" = $2::jsonb WHERE id = ANY($3::text[])`,
+        vecStr,
+        JSON.stringify(baseFacts),
+        [recentHigh.id, oldHigh.id],
+      );
+      await prisma.$executeRawUnsafe(
+        `UPDATE "JobListing" SET embedding = $1::vector, "jobFacts" = $2::jsonb WHERE id = $3`,
+        vecStr,
+        JSON.stringify(weakFacts),
+        recentLow.id,
+      );
+      await prisma.jobHidden.createMany({
+        data: extraIds.map((jobListingId) => ({
+          profileId: profileAId,
+          jobListingId,
+        })),
+      });
+
+      // days=7 + minMatch=70 -> excludes oldHigh (20 days old) and recentLow (missing skills)
+      const res7High = await getJobsHandler(
+        new Request(
+          "http://localhost:3100/api/jobs?days=7&minMatch=70&limit=100&visibility=hidden",
+        ),
+      );
+      expect(res7High.status).toBe(200);
+      const ids7High = ((await res7High.json()) as ApiJob[]).map((j) => j.id);
+      expect(ids7High).toContain(recentHigh.id);
+      expect(ids7High).not.toContain(oldHigh.id);
+      expect(ids7High).not.toContain(recentLow.id);
+
+      // days=30 without minMatch -> includes recentHigh, oldHigh, and recentLow
+      const res30All = await getJobsHandler(
+        new Request(
+          "http://localhost:3100/api/jobs?days=30&limit=100&visibility=hidden",
+        ),
+      );
+      expect(res30All.status).toBe(200);
+      const ids30All = ((await res30All.json()) as ApiJob[]).map((j) => j.id);
+      expect(ids30All).toContain(recentHigh.id);
+      expect(ids30All).toContain(oldHigh.id);
+      expect(ids30All).toContain(recentLow.id);
+
+      // days=all + minMatch=70 -> includes oldHigh & recentHigh, excludes recentLow
+      const resAllHigh = await getJobsHandler(
+        new Request(
+          "http://localhost:3100/api/jobs?days=all&minMatch=70&limit=100&visibility=hidden",
+        ),
+      );
+      expect(resAllHigh.status).toBe(200);
+      const idsAllHigh = ((await resAllHigh.json()) as ApiJob[]).map((j) => j.id);
+      expect(idsAllHigh).toContain(recentHigh.id);
+      expect(idsAllHigh).toContain(oldHigh.id);
+      expect(idsAllHigh).not.toContain(recentLow.id);
+    } finally {
+      await prisma.jobListing.deleteMany({
+        where: { id: { in: extraIds } },
+      });
+    }
+  });
+
+  it("removes unhidden job from visibility=hidden and restores eligibility in visibility=active", async () => {
+    const targetId = hiddenJobIds[0];
+
+    const unhideRes = await putJobHiddenHandler(
+      new Request(`http://localhost:3100/api/jobs/${targetId}/hidden`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ hidden: false }),
+      }),
+      { params: Promise.resolve({ id: targetId }) },
+    );
+    expect(unhideRes.status).toBe(200);
+
+    try {
+      const hiddenRes = await getJobsHandler(
+        new Request(
+          "http://localhost:3100/api/jobs?days=all&limit=100&visibility=hidden",
+        ),
+      );
+      expect(hiddenRes.status).toBe(200);
+      const hiddenIds = ((await hiddenRes.json()) as ApiJob[]).map((j) => j.id);
+      expect(hiddenIds).not.toContain(targetId);
+
+      const activeRes = await getJobsHandler(
+        new Request(
+          "http://localhost:3100/api/jobs?days=all&limit=100&visibility=active",
+        ),
+      );
+      expect(activeRes.status).toBe(200);
+      const activeJobs = (await activeRes.json()) as ApiJob[];
+      const restored = activeJobs.find((j) => j.id === targetId);
+      expect(restored).toBeDefined();
+      expect(restored?.hidden).toBe(false);
+    } finally {
+      await prisma.jobHidden.createMany({
+        data: [{ profileId: profileAId, jobListingId: targetId }],
+        skipDuplicates: true,
+      });
+    }
   });
 });

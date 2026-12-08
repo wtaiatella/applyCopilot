@@ -72,6 +72,8 @@ export interface Job {
   hidden?: boolean;
 }
 
+type JobVisibility = "active" | "hidden";
+
 export default function JobList() {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -82,10 +84,18 @@ export default function JobList() {
   // Filter States
   const [days, setDays] = useState<number | "all">(15);
   const [minMatch, setMinMatch] = useState<number | undefined>(undefined);
+  const [visibility, setVisibility] = useState<JobVisibility>("active");
+  const [appliedVisibility, setAppliedVisibility] =
+    useState<JobVisibility>("active");
 
   // Generation counter to invalidate stale Undo callbacks after a list refresh
   const fetchGenerationRef = useRef<number>(0);
   const activeUndoKeyRef = useRef<string | null>(null);
+  const jobsRef = useRef<Job[]>(jobs);
+
+  useEffect(() => {
+    jobsRef.current = jobs;
+  }, [jobs]);
 
   // App.useApp() (safe fallback when <App> is absent in isolated unit tests)
   let notificationApi: {
@@ -126,10 +136,11 @@ export default function JobList() {
       notificationApi.destroy(activeUndoKeyRef.current);
       activeUndoKeyRef.current = null;
     }
+    const requestedVisibility = visibility;
     setLoading(true);
     setError(null);
     try {
-      let url = `/api/jobs?days=${days}&limit=100`;
+      let url = `/api/jobs?days=${days}&limit=100&visibility=${requestedVisibility}`;
       if (minMatch !== undefined) {
         url += `&minMatch=${minMatch}`;
       }
@@ -139,6 +150,7 @@ export default function JobList() {
       }
       const data = (await response.json()) as Job[];
       setJobs(data);
+      setAppliedVisibility(requestedVisibility);
 
       // Refresh selectedJob with the latest object from data, falling back to data[0] (or null if empty)
       if (data.length > 0) {
@@ -216,15 +228,15 @@ export default function JobList() {
       }
     } catch {
       if (fetchGenerationRef.current === capturedGeneration) {
-        setJobs((current) => {
-          const filtered = current.filter((j) => j.id !== targetJob.id);
-          if (previousSelectedJob?.id === targetJob.id) {
-            const nextSelected =
-              filtered[targetIndex] ?? filtered[targetIndex - 1] ?? null;
-            setSelectedJob(nextSelected);
-          }
-          return filtered;
-        });
+        setJobs((current) => current.filter((j) => j.id !== targetJob.id));
+        if (previousSelectedJob?.id === targetJob.id) {
+          const remaining = jobsRef.current.filter(
+            (j) => j.id !== targetJob.id,
+          );
+          const nextSelected =
+            remaining[targetIndex] ?? remaining[targetIndex - 1] ?? null;
+          setSelectedJob(nextSelected);
+        }
       }
       if (typeof messageApi?.error === "function") {
         messageApi.error("Failed to update job visibility. Please try again.");
@@ -379,6 +391,23 @@ export default function JobList() {
               ]}
             />
           </div>
+
+          <div className="flex flex-col gap-1">
+            <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-bold">
+              Visibility
+            </span>
+            <Select
+              aria-label="Visibility"
+              value={visibility}
+              onChange={setVisibility}
+              popupClassName="bg-zinc-950 border-zinc-800 text-white"
+              style={{ width: 130 }}
+              options={[
+                { value: "active", label: "Active" },
+                { value: "hidden", label: "Hidden" },
+              ]}
+            />
+          </div>
         </Space>
 
         <Button
@@ -423,7 +452,9 @@ export default function JobList() {
               <Empty
                 description={
                   <span className="text-zinc-500 font-medium text-sm">
-                    No active job listings found for the selected filters.
+                    {appliedVisibility === "hidden"
+                      ? "No hidden job listings match your current filters."
+                      : "No active job listings found for the selected filters."}
                   </span>
                 }
                 className="py-16 bg-zinc-950/20 border border-zinc-900 border-dashed rounded-2xl"

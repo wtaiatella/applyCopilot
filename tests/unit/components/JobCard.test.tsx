@@ -219,3 +219,61 @@ describe("JobCard - compact salary line (APC-44)", () => {
     expect(container.querySelector("[title*='US$']")).toBeNull();
   });
 });
+
+describe("JobCard - Hide/Unhide action (APC-55)", () => {
+  it("renders Hide button by default and calls onHideToggle(id, true) without triggering card selection", () => {
+    const onSelect = jest.fn();
+    const onHideToggle = jest.fn();
+    render(
+      <JobCard
+        job={baseJob}
+        isSelected={false}
+        onClick={onSelect}
+        onHideToggle={onHideToggle}
+      />,
+    );
+
+    const hideBtn = screen.getByRole("button", { name: "Hide job" });
+    fireEvent.click(hideBtn);
+
+    expect(onHideToggle).toHaveBeenCalledTimes(1);
+    expect(onHideToggle).toHaveBeenCalledWith("job-1", true);
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("renders Unhide button when job.hidden is true and calls onHideToggle(id, false)", () => {
+    const onHideToggle = jest.fn();
+    render(
+      <JobCard
+        job={{ ...baseJob, hidden: true }}
+        isSelected={false}
+        onClick={() => {}}
+        onHideToggle={onHideToggle}
+      />,
+    );
+
+    const unhideBtn = screen.getByRole("button", { name: "Unhide job" });
+    fireEvent.click(unhideBtn);
+
+    expect(onHideToggle).toHaveBeenCalledTimes(1);
+    expect(onHideToggle).toHaveBeenCalledWith("job-1", false);
+  });
+
+  it("disables Hide/Unhide button while mutation is in-flight", () => {
+    const onHideToggle = jest.fn();
+    render(
+      <JobCard
+        job={baseJob}
+        isSelected={false}
+        onClick={() => {}}
+        onHideToggle={onHideToggle}
+        isHiding={true}
+      />,
+    );
+
+    const hideBtn = screen.getByRole("button", { name: "Hide job" });
+    expect(hideBtn).toBeDisabled();
+    fireEvent.click(hideBtn);
+    expect(onHideToggle).not.toHaveBeenCalled();
+  });
+});

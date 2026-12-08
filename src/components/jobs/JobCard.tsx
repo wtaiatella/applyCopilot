@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import { Card, Typography, Space, Tag } from "antd";
-import { MapPin, Building2, Star } from "lucide-react";
+import { MapPin, Building2, Star, Eye, EyeOff } from "lucide-react";
 import MatchBadge from "./MatchBadge";
 import ListingDates from "./ListingDates";
 import { formatSalary, type FormattableSalary } from "@/lib/salary/format";
@@ -26,15 +26,31 @@ export interface JobCardProps {
     disqualified?: boolean;
     disqualifyReason?: string | null;
     favorite?: boolean;
+    hidden?: boolean;
     jobFacts?: FormattableSalary | null;
   };
   isSelected: boolean;
   onClick: () => void;
+  onHideToggle?: (jobId: string, nextHidden: boolean) => void;
+  isHiding?: boolean;
 }
 
-export default function JobCard({ job, isSelected, onClick }: JobCardProps) {
+export default function JobCard({
+  job,
+  isSelected,
+  onClick,
+  onHideToggle,
+  isHiding = false,
+}: JobCardProps) {
   const [favorite, setFavorite] = useState(Boolean(job.favorite));
   const [togglingFavorite, setTogglingFavorite] = useState(false);
+  const isHidden = Boolean(job.hidden);
+
+  const handleHideClick = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (isHiding) return;
+    onHideToggle?.(job.id, !isHidden);
+  };
 
   const toggleFavorite = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -111,6 +127,20 @@ export default function JobCard({ job, isSelected, onClick }: JobCardProps) {
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={handleHideClick}
+              disabled={isHiding}
+              aria-label={isHidden ? "Unhide job" : "Hide job"}
+              title={isHidden ? "Unhide job" : "Hide job"}
+              className="p-0.5 rounded hover:bg-zinc-800/60 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              {isHidden ? (
+                <Eye size={16} className="text-zinc-400 hover:text-zinc-200" />
+              ) : (
+                <EyeOff size={16} className="text-zinc-500 hover:text-zinc-300" />
+              )}
+            </button>
             <button
               type="button"
               onClick={toggleFavorite}

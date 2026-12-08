@@ -363,3 +363,56 @@ describe("JobDetailsPanel — Salary block & period display (APC-44 + APC-54)", 
     });
   });
 });
+
+describe("JobDetailsPanel — Hide/Unhide header action (APC-55)", () => {
+  it("renders Hide button in header and calls onHideToggle(id, true) when clicked", async () => {
+    const onHideToggle = jest.fn();
+    render(<JobDetailsPanel job={baseJob} onHideToggle={onHideToggle} />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Hide job" }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Hide job" }));
+    expect(onHideToggle).toHaveBeenCalledTimes(1);
+    expect(onHideToggle).toHaveBeenCalledWith("job-1", true);
+  });
+
+  it("renders Unhide button when job.hidden is true and calls onHideToggle(id, false)", async () => {
+    const onHideToggle = jest.fn();
+    render(
+      <JobDetailsPanel
+        job={{ ...baseJob, hidden: true }}
+        onHideToggle={onHideToggle}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: "Unhide job" }),
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Unhide job" }));
+    expect(onHideToggle).toHaveBeenCalledTimes(1);
+    expect(onHideToggle).toHaveBeenCalledWith("job-1", false);
+  });
+
+  it("disables Hide/Unhide button while mutation is in-flight", async () => {
+    const onHideToggle = jest.fn();
+    render(
+      <JobDetailsPanel
+        job={baseJob}
+        onHideToggle={onHideToggle}
+        isHiding={true}
+      />,
+    );
+
+    const hideBtn = await screen.findByRole("button", { name: "Hide job" });
+    expect(hideBtn).toBeDisabled();
+    fireEvent.click(hideBtn);
+    expect(onHideToggle).not.toHaveBeenCalled();
+  });
+});

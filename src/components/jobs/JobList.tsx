@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import {
+  App,
   Select,
   Button,
   Space,
@@ -68,6 +69,7 @@ export interface Job {
   matchBreakdown?: MatchBreakdown | null;
   candidatePreferences?: UserPreferencesDTO | null;
   favorite?: boolean;
+  hidden?: boolean;
 }
 
 export default function JobList() {
@@ -75,15 +77,40 @@ export default function JobList() {
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedJob, setSelectedJob] = useState<Job | null>(null);
+  const [hidingJobIds, setHidingJobIds] = useState<Record<string, boolean>>({});
 
   // Filter States
   const [days, setDays] = useState<number | "all">(15);
   const [minMatch, setMinMatch] = useState<number | undefined>(undefined);
 
+  // Generation counter to invalidate stale Undo callbacks after a list refresh
+  const fetchGenerationRef = useRef<number>(0);
+  const activeUndoKeyRef = useRef<string | null>(null);
+
+  // App.useApp() (safe fallback when <App> is absent in isolated unit tests)
+  let notificationApi: {
+    open?: (args: {
+      key?: string;
+      message: React.ReactNode;
+      description?: React.ReactNode;
+      duration?: number;
+      btn?: React.ReactNode;
+    }) => void;
+    destroy?: (key?: string) => void;
+  } | null = null;
+  let messageApi: { error?: (content: string) => void } | null = null;
+  try {
+    const appCtx = App.useApp();
+    notificationApi = appCtx?.notification ?? null;
+    messageApi = appCtx?.message ?? null;
+  } catch {
+    notificationApi = null;
+    messageApi = null;
+  }
+
   // Profile Context (optional fallback for un-wrapped unit tests)
   let lastSyncedAt: number | null = null;
   try {
-    // eslint-disable-next-line react-hooks/rules-of-hooks
     const profileCtx = useProfileContext();
     lastSyncedAt = profileCtx.lastSyncedAt;
   } catch {
@@ -91,6 +118,14 @@ export default function JobList() {
   }
 
   const fetchJobs = async () => {
+    fetchGenerationRef.current += 1;
+    if (
+      activeUndoKeyRef.current &&
+      typeof notificationApi?.destroy === "function"
+    ) {
+      notificationApi.destroy(activeUndoKeyRef.current);
+      activeUndoKeyRef.current = null;
+    }
     setLoading(true);
     setError(null);
     try {
@@ -124,6 +159,7 @@ export default function JobList() {
   };
 
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     fetchJobs();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -137,6 +173,148 @@ export default function JobList() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lastSyncedAt]);
+
+  const restoreJobAtIndex = (
+    targetJob: Job,
+    targetIndex: number,
+    previousSelectedJob: Job | null,
+  ) => {
+    setJobs((current) => {
+      if (current.some((j) => j.id === targetJob.id)) return current;
+      const restored = [...current];
+      const insertAt = Math.min(targetIndex, restored.length);
+      restored.splice(insertAt, 0, targetJob);
+      return restored;
+    });
+    if (previousSelectedJob?.id === targetJob.id) {
+      setSelectedJob(targetJob);
+    }
+  };
+
+  const handleUndoHide = async (
+    targetJob: Job,
+    targetIndex: number,
+    previousSelectedJob: Job | null,
+    capturedGeneration: number,
+  ) => {
+    if (fetchGenerationRef.current !== capturedGeneration) {
+      return;
+    }
+
+    const restoredJob: Job = { ...targetJob, hidden: false };
+    restoreJobAtIndex(restoredJob, targetIndex, previousSelectedJob);
+    setHidingJobIds((prev) => ({ ...prev, [targetJob.id]: true }));
+
+    try {
+      const res = await fetch(`/api/jobs/${targetJob.id}/hidden`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ hidden: false }),
+      });
+      if (!res.ok) {
+        throw new Error("Failed to restore job visibility");
+      }
+    } catch {
+      if (fetchGenerationRef.current === capturedGeneration) {
+        setJobs((current) => {
+          const filtered = current.filter((j) => j.id !== targetJob.id);
+          if (previousSelectedJob?.id === targetJob.id) {
+            const nextSelected =
+              filtered[targetIndex] ?? filtered[targetIndex - 1] ?? null;
+            setSelectedJob(nextSelected);
+          }
+          return filtered;
+        });
+      }
+      if (typeof messageApi?.error === "function") {
+        messageApi.error("Failed to update job visibility. Please try again.");
+      }
+    } finally {
+      setHidingJobIds((prev) => {
+        const next = { ...prev };
+        delete next[targetJob.id];
+        return next;
+      });
+    }
+  };
+
+  const handleHideToggle = async (jobId: string, nextHidden: boolean) => {
+    if (hidingJobIds[jobId]) return;
+
+    const targetIndex = jobs.findIndex((j) => j.id === jobId);
+    if (targetIndex === -1) return;
+
+    const targetJob = jobs[targetIndex];
+    const previousSelectedJob = selectedJob;
+    const capturedGeneration = fetchGenerationRef.current;
+
+    const nextJobs = jobs.filter((j) => j.id !== jobId);
+    setJobs(nextJobs);
+    if (selectedJob?.id === jobId) {
+      const nextSelected =
+        nextJobs[targetIndex] ?? nextJobs[targetIndex - 1] ?? null;
+      setSelectedJob(nextSelected);
+    }
+
+    setHidingJobIds((prev) => ({ ...prev, [jobId]: true }));
+
+    try {
+      const res = await fetch(`/api/jobs/${jobId}/hidden`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ hidden: nextHidden }),
+      });
+      if (!res.ok) {
+        throw new Error("Failed to update job visibility");
+      }
+
+      if (nextHidden && typeof notificationApi?.open === "function") {
+        const undoKey = `hide-job-undo-${jobId}-${capturedGeneration}`;
+        activeUndoKeyRef.current = undoKey;
+        notificationApi.open({
+          key: undoKey,
+          message: "Job listing hidden",
+          description: `${targetJob.title} at ${targetJob.company} was moved to Hidden.`,
+          duration: 5,
+          btn: (
+            <Button
+              type="link"
+              size="small"
+              onClick={() => {
+                if (typeof notificationApi?.destroy === "function") {
+                  notificationApi.destroy(undoKey);
+                }
+                if (activeUndoKeyRef.current === undoKey) {
+                  activeUndoKeyRef.current = null;
+                }
+                void handleUndoHide(
+                  targetJob,
+                  targetIndex,
+                  previousSelectedJob,
+                  capturedGeneration,
+                );
+              }}
+            >
+              Undo
+            </Button>
+          ),
+        });
+      }
+    } catch {
+      if (fetchGenerationRef.current === capturedGeneration) {
+        restoreJobAtIndex(targetJob, targetIndex, previousSelectedJob);
+      }
+      if (typeof messageApi?.error === "function") {
+        messageApi.error("Failed to update job visibility. Please try again.");
+      }
+    } finally {
+      setHidingJobIds((prev) => {
+        const next = { ...prev };
+        delete next[jobId];
+        return next;
+      });
+    }
+  };
 
   return (
     <div className="flex flex-col h-full space-y-6">
@@ -257,6 +435,8 @@ export default function JobList() {
                   job={job}
                   isSelected={selectedJob?.id === job.id}
                   onClick={() => setSelectedJob(job)}
+                  onHideToggle={handleHideToggle}
+                  isHiding={Boolean(hidingJobIds[job.id])}
                 />
               ))
             )}
@@ -269,6 +449,8 @@ export default function JobList() {
             <JobDetailsPanel
               job={selectedJob}
               candidatePreferences={selectedJob.candidatePreferences ?? null}
+              onHideToggle={handleHideToggle}
+              isHiding={Boolean(hidingJobIds[selectedJob.id])}
             />
           ) : (
             <div className="h-full flex flex-col items-center justify-center text-center p-8 bg-zinc-950/10 border border-zinc-900/60 rounded-2xl border-dashed">

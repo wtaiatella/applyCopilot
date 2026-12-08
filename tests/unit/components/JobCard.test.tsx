@@ -276,4 +276,41 @@ describe("JobCard - Hide/Unhide action (APC-55)", () => {
     fireEvent.click(hideBtn);
     expect(onHideToggle).not.toHaveBeenCalled();
   });
+
+  it("uses controlled job.favorite and onToggleFavorite when provided", () => {
+    const onSelect = jest.fn();
+    const onToggleFavorite = jest.fn();
+    const { rerender } = render(
+      <JobCard
+        job={{ ...baseJob, favorite: false }}
+        isSelected={false}
+        onClick={onSelect}
+        onToggleFavorite={onToggleFavorite}
+      />,
+    );
+
+    const favBtn = screen.getByRole("button", { name: "Add to favorites" });
+    expect(favBtn).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(favBtn);
+
+    expect(onToggleFavorite).toHaveBeenCalledTimes(1);
+    expect(onToggleFavorite).toHaveBeenCalledWith("job-1", true);
+    expect(onSelect).not.toHaveBeenCalled();
+
+    rerender(
+      <JobCard
+        job={{ ...baseJob, favorite: true }}
+        isSelected={false}
+        onClick={onSelect}
+        onToggleFavorite={onToggleFavorite}
+        isTogglingFavorite={true}
+      />,
+    );
+
+    const unfavBtn = screen.getByRole("button", {
+      name: "Remove from favorites",
+    });
+    expect(unfavBtn).toHaveAttribute("aria-pressed", "true");
+    expect(unfavBtn).toBeDisabled();
+  });
 });

@@ -33,6 +33,8 @@ export interface JobCardProps {
   onClick: () => void;
   onHideToggle?: (jobId: string, nextHidden: boolean) => void;
   isHiding?: boolean;
+  onToggleFavorite?: (jobId: string, nextFavorite: boolean) => void;
+  isTogglingFavorite?: boolean;
 }
 
 export default function JobCard({
@@ -41,9 +43,15 @@ export default function JobCard({
   onClick,
   onHideToggle,
   isHiding = false,
+  onToggleFavorite,
+  isTogglingFavorite = false,
 }: JobCardProps) {
-  const [favorite, setFavorite] = useState(Boolean(job.favorite));
-  const [togglingFavorite, setTogglingFavorite] = useState(false);
+  const [localFavorite, setLocalFavorite] = useState(Boolean(job.favorite));
+  const [localTogglingFavorite, setLocalTogglingFavorite] = useState(false);
+  const favorite = onToggleFavorite ? Boolean(job.favorite) : localFavorite;
+  const togglingFavorite = onToggleFavorite
+    ? isTogglingFavorite
+    : localTogglingFavorite;
   const isHidden = Boolean(job.hidden);
 
   const handleHideClick = (e: React.MouseEvent) => {
@@ -57,8 +65,13 @@ export default function JobCard({
     if (togglingFavorite) return;
 
     const next = !favorite;
-    setFavorite(next); // optimistic
-    setTogglingFavorite(true);
+    if (onToggleFavorite) {
+      onToggleFavorite(job.id, next);
+      return;
+    }
+
+    setLocalFavorite(next); // optimistic fallback when onToggleFavorite is omitted
+    setLocalTogglingFavorite(true);
     try {
       const res = await fetch(`/api/jobs/${job.id}/favorite`, {
         method: "PUT",
@@ -67,9 +80,9 @@ export default function JobCard({
       });
       if (!res.ok) throw new Error("Failed to update favorite");
     } catch {
-      setFavorite(!next); // revert on failure
+      setLocalFavorite(!next); // revert on failure
     } finally {
-      setTogglingFavorite(false);
+      setLocalTogglingFavorite(false);
     }
   };
 
@@ -144,11 +157,12 @@ export default function JobCard({
             <button
               type="button"
               onClick={toggleFavorite}
+              disabled={togglingFavorite}
               aria-label={
                 favorite ? "Remove from favorites" : "Add to favorites"
               }
               aria-pressed={favorite}
-              className="p-0.5 rounded hover:bg-zinc-800/60 transition-colors"
+              className="p-0.5 rounded hover:bg-zinc-800/60 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <Star
                 size={16}

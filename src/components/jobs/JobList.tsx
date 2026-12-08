@@ -80,6 +80,9 @@ export default function JobList() {
   const [error, setError] = useState<string | null>(null);
   const [selectedJob, setSelectedJob] = useState<Job | null>(null);
   const [hidingJobIds, setHidingJobIds] = useState<Record<string, boolean>>({});
+  const [togglingFavoriteIds, setTogglingFavoriteIds] = useState<
+    Record<string, boolean>
+  >({});
 
   // Filter States
   const [days, setDays] = useState<number | "all">(15);
@@ -129,6 +132,7 @@ export default function JobList() {
 
   const fetchJobs = async () => {
     fetchGenerationRef.current += 1;
+    const gen = fetchGenerationRef.current;
     if (
       activeUndoKeyRef.current &&
       typeof notificationApi?.destroy === "function"
@@ -145,10 +149,12 @@ export default function JobList() {
         url += `&minMatch=${minMatch}`;
       }
       const response = await fetch(url);
+      if (fetchGenerationRef.current !== gen) return;
       if (!response.ok) {
         throw new Error(`Failed to load jobs: ${response.statusText}`);
       }
       const data = (await response.json()) as Job[];
+      if (fetchGenerationRef.current !== gen) return;
       setJobs(data);
       setAppliedVisibility(requestedVisibility);
 
@@ -162,11 +168,14 @@ export default function JobList() {
         setSelectedJob(null);
       }
     } catch (err) {
+      if (fetchGenerationRef.current !== gen) return;
       setError(
         err instanceof Error ? err.message : "An unexpected error occurred",
       );
     } finally {
-      setLoading(false);
+      if (fetchGenerationRef.current === gen) {
+        setLoading(false);
+      }
     }
   };
 
@@ -213,7 +222,7 @@ export default function JobList() {
       return;
     }
 
-    const restoredJob: Job = { ...targetJob, hidden: false };
+    const restoredJob: Job = { ...targetJob, hidden: false, favorite: false };
     restoreJobAtIndex(restoredJob, targetIndex, previousSelectedJob);
     setHidingJobIds((prev) => ({ ...prev, [targetJob.id]: true }));
 
@@ -321,6 +330,83 @@ export default function JobList() {
       }
     } finally {
       setHidingJobIds((prev) => {
+        const next = { ...prev };
+        delete next[jobId];
+        return next;
+      });
+    }
+  };
+
+  const handleFavoriteToggle = async (jobId: string, nextFavorite: boolean) => {
+    if (togglingFavoriteIds[jobId]) return;
+
+    const targetIndex = jobs.findIndex((j) => j.id === jobId);
+    if (targetIndex === -1) return;
+
+    const targetJob = jobs[targetIndex];
+    const previousSelectedJob = selectedJob;
+    const capturedGeneration = fetchGenerationRef.current;
+    const removesFromHiddenView =
+      appliedVisibility === "hidden" && nextFavorite;
+
+    if (removesFromHiddenView) {
+      const nextJobs = jobs.filter((j) => j.id !== jobId);
+      setJobs(nextJobs);
+      if (selectedJob?.id === jobId) {
+        const nextSelected =
+          nextJobs[targetIndex] ?? nextJobs[targetIndex - 1] ?? null;
+        setSelectedJob(nextSelected);
+      }
+    } else {
+      const updateFlag = (j: Job): Job =>
+        j.id === jobId
+          ? {
+              ...j,
+              favorite: nextFavorite,
+              hidden: nextFavorite ? false : j.hidden,
+            }
+          : j;
+      setJobs((current) => current.map(updateFlag));
+      if (selectedJob?.id === jobId) {
+        setSelectedJob((prev) => (prev ? updateFlag(prev) : prev));
+      }
+    }
+
+    setTogglingFavoriteIds((prev) => ({ ...prev, [jobId]: true }));
+
+    try {
+      const res = await fetch(`/api/jobs/${jobId}/favorite`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ favorite: nextFavorite }),
+      });
+      if (!res.ok) {
+        throw new Error("Failed to update favorite");
+      }
+    } catch {
+      if (fetchGenerationRef.current === capturedGeneration) {
+        if (removesFromHiddenView) {
+          restoreJobAtIndex(targetJob, targetIndex, previousSelectedJob);
+        } else {
+          const revertFlag = (j: Job): Job =>
+            j.id === jobId
+              ? {
+                  ...j,
+                  favorite: targetJob.favorite,
+                  hidden: targetJob.hidden,
+                }
+              : j;
+          setJobs((current) => current.map(revertFlag));
+          if (previousSelectedJob?.id === jobId) {
+            setSelectedJob((prev) => (prev ? revertFlag(prev) : prev));
+          }
+        }
+      }
+      if (typeof messageApi?.error === "function") {
+        messageApi.error("Failed to update favorite. Please try again.");
+      }
+    } finally {
+      setTogglingFavoriteIds((prev) => {
         const next = { ...prev };
         delete next[jobId];
         return next;
@@ -468,6 +554,8 @@ export default function JobList() {
                   onClick={() => setSelectedJob(job)}
                   onHideToggle={handleHideToggle}
                   isHiding={Boolean(hidingJobIds[job.id])}
+                  onToggleFavorite={handleFavoriteToggle}
+                  isTogglingFavorite={Boolean(togglingFavoriteIds[job.id])}
                 />
               ))
             )}

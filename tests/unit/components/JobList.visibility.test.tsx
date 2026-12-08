@@ -13,6 +13,11 @@ import {
 import { App } from "antd";
 import JobList, { type Job } from "@/components/jobs/JobList";
 
+let mockLastSyncedAt: number | null = null;
+jest.mock("@/contexts/ProfileContext", () => ({
+  useProfileContext: () => ({ lastSyncedAt: mockLastSyncedAt }),
+}));
+
 jest.mock("next/navigation", () => ({
   useRouter: () => ({ push: jest.fn() }),
 }));
@@ -481,5 +486,227 @@ describe("JobList — Visibility Filter & Unhide Flow (APC-55 US3)", () => {
       ).toBeInTheDocument();
     });
     expect(screen.getByText("No Job Selected")).toBeInTheDocument();
+  });
+});
+
+describe("JobList — Favorite <-> Hidden synchronization & stale fetch guard (APC-55 US4)", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it("removes a hidden job from the Hidden view when favorited and auto-selects the next job", async () => {
+    const hiddenJobs: Job[] = [
+      makeJob("hid-1", "Hidden Cloud Engineer", "Delta Labs", true),
+      makeJob("hid-2", "Hidden Platform Architect", "Epsilon IO", true),
+    ];
+
+    global.fetch = jest.fn().mockImplementation((url: string) => {
+      if (typeof url === "string" && url.startsWith("/api/jobs?")) {
+        const isHidden = url.includes("visibility=hidden");
+        return Promise.resolve({
+          ok: true,
+          statusText: "OK",
+          json: () => Promise.resolve(isHidden ? hiddenJobs : jobsFixture),
+        });
+      }
+      if (typeof url === "string" && url.endsWith("/analyze")) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ cached: false }),
+        });
+      }
+      if (typeof url === "string" && url.endsWith("/favorite")) {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              jobListingId: "hid-1",
+              favorite: true,
+              clearedHidden: true,
+            }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({}),
+      });
+    }) as jest.Mock;
+
+    render(
+      <App>
+        <JobList />
+      </App>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByText("Alpha Corp").length).toBeGreaterThanOrEqual(1);
+    });
+
+    const visibilitySelect = screen.getByRole("combobox", {
+      name: "Visibility",
+    });
+    fireEvent.mouseDown(visibilitySelect);
+    fireEvent.click(await screen.findByText("Hidden"));
+    fireEvent.click(screen.getByRole("button", { name: /Update Job List/i }));
+
+    await waitFor(() => {
+      expect(screen.getAllByText("Delta Labs").length).toBeGreaterThanOrEqual(1);
+    });
+
+    const favButtons = screen.getAllByRole("button", {
+      name: "Add to favorites",
+    });
+    fireEvent.click(favButtons[0]);
+
+    await waitFor(() => {
+      expect(screen.queryByText("Delta Labs")).not.toBeInTheDocument();
+    });
+    expect(
+      screen.getAllByText("Hidden Platform Architect").length,
+    ).toBeGreaterThanOrEqual(2);
+    expect(global.fetch).toHaveBeenCalledWith(
+      "/api/jobs/hid-1/favorite",
+      expect.objectContaining({
+        method: "PUT",
+        body: JSON.stringify({ favorite: true }),
+      }),
+    );
+  });
+
+  it("rolls back removing a hidden job when PUT /api/jobs/[id]/favorite fails", async () => {
+    const hiddenJobs: Job[] = [
+      makeJob("hid-1", "Hidden Cloud Engineer", "Delta Labs", true),
+    ];
+
+    global.fetch = jest.fn().mockImplementation((url: string) => {
+      if (typeof url === "string" && url.startsWith("/api/jobs?")) {
+        const isHidden = url.includes("visibility=hidden");
+        return Promise.resolve({
+          ok: true,
+          statusText: "OK",
+          json: () => Promise.resolve(isHidden ? hiddenJobs : jobsFixture),
+        });
+      }
+      if (typeof url === "string" && url.endsWith("/analyze")) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ cached: false }),
+        });
+      }
+      if (typeof url === "string" && url.endsWith("/favorite")) {
+        return Promise.resolve({
+          ok: false,
+          statusText: "Internal Server Error",
+          json: () => Promise.resolve({ error: "Internal server error" }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({}),
+      });
+    }) as jest.Mock;
+
+    render(
+      <App>
+        <JobList />
+      </App>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByText("Alpha Corp").length).toBeGreaterThanOrEqual(1);
+    });
+
+    const visibilitySelect = screen.getByRole("combobox", {
+      name: "Visibility",
+    });
+    fireEvent.mouseDown(visibilitySelect);
+    fireEvent.click(await screen.findByText("Hidden"));
+    fireEvent.click(screen.getByRole("button", { name: /Update Job List/i }));
+
+    await waitFor(() => {
+      expect(screen.getAllByText("Delta Labs").length).toBeGreaterThanOrEqual(1);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Add to favorites" }));
+
+    await waitFor(() => {
+      expect(screen.getAllByText("Delta Labs").length).toBeGreaterThanOrEqual(1);
+    });
+  });
+
+  it("ignores stale fetchJobs responses when superseded by a newer refresh", async () => {
+    let resolveFirstFetch!: (val: unknown) => void;
+    const firstFetchPromise = new Promise((resolve) => {
+      resolveFirstFetch = resolve;
+    });
+    let jobsCallCount = 0;
+
+    global.fetch = jest.fn().mockImplementation((url: string) => {
+      if (typeof url === "string" && url.startsWith("/api/jobs?")) {
+        jobsCallCount += 1;
+        if (jobsCallCount === 1) {
+          return firstFetchPromise;
+        }
+        return Promise.resolve({
+          ok: true,
+          statusText: "OK",
+          json: () =>
+            Promise.resolve([
+              makeJob("fresh-1", "Fresh Role", "Fresh Corp", false),
+            ]),
+        });
+      }
+      if (typeof url === "string" && url.endsWith("/analyze")) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ cached: false }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({}),
+      });
+    }) as jest.Mock;
+
+    mockLastSyncedAt = 1;
+
+    const { rerender } = render(
+      <App>
+        <JobList />
+      </App>,
+    );
+
+    // Trigger a second fetchJobs via lastSyncedAt change before the initial fetch resolves
+    mockLastSyncedAt = 2;
+    rerender(
+      <App>
+        <JobList />
+      </App>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getAllByText("Fresh Corp").length).toBeGreaterThanOrEqual(
+        1,
+      );
+    });
+
+    // Now resolve the stale first fetch — it must not overwrite Fresh Corp
+    resolveFirstFetch({
+      ok: true,
+      statusText: "OK",
+      json: () => Promise.resolve(jobsFixture),
+    });
+
+    await waitFor(() => {
+      expect(screen.getAllByText("Fresh Corp").length).toBeGreaterThanOrEqual(
+        1,
+      );
+    });
+    expect(screen.queryByText("Alpha Corp")).not.toBeInTheDocument();
+    mockLastSyncedAt = null;
   });
 });

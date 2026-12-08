@@ -68,8 +68,18 @@ export const FavoriteSchema = z.object({
   favorite: z.boolean(),
 });
 
+// ── PUT /api/jobs/[id]/hidden ─────────────────────────────────────
+export const HiddenSchema = z.object({
+  hidden: z.boolean(),
+});
+
+// ── GET /api/jobs?visibility=active|hidden ────────────────────────
+export const JobVisibilitySchema = z.enum(["active", "hidden"]).default("active");
+
 // ── Inferred TypeScript types ────────────────────────────────────
 export type StageTransitionInput = z.infer<typeof StageTransitionSchema>;
 export type UndoInput = z.infer<typeof UndoSchema>;
 export type AddEventInput = z.infer<typeof AddEventSchema>;
 export type FavoriteInput = z.infer<typeof FavoriteSchema>;
+export type HiddenInput = z.infer<typeof HiddenSchema>;
+export type JobVisibilityInput = z.infer<typeof JobVisibilitySchema>;

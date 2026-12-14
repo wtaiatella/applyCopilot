@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import { Card, Typography, Space, Tag } from "antd";
-import { MapPin, Building2, Star } from "lucide-react";
+import { MapPin, Building2, Star, Eye, EyeOff } from "lucide-react";
 import MatchBadge from "./MatchBadge";
 import ListingDates from "./ListingDates";
 import { formatSalary, type FormattableSalary } from "@/lib/salary/format";
@@ -26,23 +26,52 @@ export interface JobCardProps {
     disqualified?: boolean;
     disqualifyReason?: string | null;
     favorite?: boolean;
+    hidden?: boolean;
     jobFacts?: FormattableSalary | null;
   };
   isSelected: boolean;
   onClick: () => void;
+  onHideToggle?: (jobId: string, nextHidden: boolean) => void;
+  isHiding?: boolean;
+  onToggleFavorite?: (jobId: string, nextFavorite: boolean) => void;
+  isTogglingFavorite?: boolean;
 }
 
-export default function JobCard({ job, isSelected, onClick }: JobCardProps) {
-  const [favorite, setFavorite] = useState(Boolean(job.favorite));
-  const [togglingFavorite, setTogglingFavorite] = useState(false);
+export default function JobCard({
+  job,
+  isSelected,
+  onClick,
+  onHideToggle,
+  isHiding = false,
+  onToggleFavorite,
+  isTogglingFavorite = false,
+}: JobCardProps) {
+  const [localFavorite, setLocalFavorite] = useState(Boolean(job.favorite));
+  const [localTogglingFavorite, setLocalTogglingFavorite] = useState(false);
+  const favorite = onToggleFavorite ? Boolean(job.favorite) : localFavorite;
+  const togglingFavorite = onToggleFavorite
+    ? isTogglingFavorite
+    : localTogglingFavorite;
+  const isHidden = Boolean(job.hidden);
+
+  const handleHideClick = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (isHiding) return;
+    onHideToggle?.(job.id, !isHidden);
+  };
 
   const toggleFavorite = async (e: React.MouseEvent) => {
     e.stopPropagation();
     if (togglingFavorite) return;
 
     const next = !favorite;
-    setFavorite(next); // optimistic
-    setTogglingFavorite(true);
+    if (onToggleFavorite) {
+      onToggleFavorite(job.id, next);
+      return;
+    }
+
+    setLocalFavorite(next); // optimistic fallback when onToggleFavorite is omitted
+    setLocalTogglingFavorite(true);
     try {
       const res = await fetch(`/api/jobs/${job.id}/favorite`, {
         method: "PUT",
@@ -51,9 +80,9 @@ export default function JobCard({ job, isSelected, onClick }: JobCardProps) {
       });
       if (!res.ok) throw new Error("Failed to update favorite");
     } catch {
-      setFavorite(!next); // revert on failure
+      setLocalFavorite(!next); // revert on failure
     } finally {
-      setTogglingFavorite(false);
+      setLocalTogglingFavorite(false);
     }
   };
 
@@ -64,20 +93,40 @@ export default function JobCard({ job, isSelected, onClick }: JobCardProps) {
 
   const salaryText = job.jobFacts ? formatSalary(job.jobFacts, "compact") : null;
 
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      onClick();
+    }
+  };
+
   return (
     <Card
       hoverable
+      tabIndex={0}
+      aria-selected={isSelected}
+      aria-current={isSelected ? "true" : undefined}
       onClick={onClick}
+      onKeyDown={handleKeyDown}
       styles={{ body: { padding: 16 } }}
-      className={`transition-all duration-200 cursor-pointer border rounded-2xl bg-zinc-950/60 ${
-        job.disqualified ? "opacity-60 grayscale-[0.4]" : ""
+      className={`relative overflow-hidden transition-all duration-200 cursor-pointer border rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 ${
+        !isSelected && job.disqualified ? "opacity-60 grayscale-[0.4]" : ""
       } ${
         isSelected
-          ? "border-blue-500/80 shadow-md shadow-blue-950/20 bg-zinc-900/60"
-          : "border-zinc-800/80 hover:border-zinc-700/80 bg-zinc-950/30"
+          ? "border-blue-400 ring-2 ring-blue-500/40 shadow-lg shadow-blue-950/40 bg-blue-950/40"
+          : "border-zinc-800/80 hover:border-zinc-700/80 bg-zinc-950/40"
       }`}
     >
-      <Space direction="vertical" size="small" className="w-full">
+      {isSelected && (
+        <span
+          aria-hidden="true"
+          data-testid="job-card-active-indicator"
+          className="absolute left-0 top-0 bottom-0 w-1.5 bg-blue-400"
+        />
+      )}
+      <div className={isSelected && job.disqualified ? "opacity-75" : undefined}>
+        <Space direction="vertical" size="small" className="w-full">
         <div className="flex items-start justify-between gap-4">
           <div className="flex-1 min-w-0">
             <h4 className="text-white font-bold text-base m-0 leading-snug truncate">
@@ -93,12 +142,27 @@ export default function JobCard({ job, isSelected, onClick }: JobCardProps) {
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
+              onClick={handleHideClick}
+              disabled={isHiding}
+              aria-label={isHidden ? "Unhide job" : "Hide job"}
+              title={isHidden ? "Unhide job" : "Hide job"}
+              className="p-0.5 rounded hover:bg-zinc-800/60 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              {isHidden ? (
+                <Eye size={16} className="text-zinc-400 hover:text-zinc-200" />
+              ) : (
+                <EyeOff size={16} className="text-zinc-500 hover:text-zinc-300" />
+              )}
+            </button>
+            <button
+              type="button"
               onClick={toggleFavorite}
+              disabled={togglingFavorite}
               aria-label={
                 favorite ? "Remove from favorites" : "Add to favorites"
               }
               aria-pressed={favorite}
-              className="p-0.5 rounded hover:bg-zinc-800/60 transition-colors"
+              className="p-0.5 rounded hover:bg-zinc-800/60 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <Star
                 size={16}
@@ -149,6 +213,7 @@ export default function JobCard({ job, isSelected, onClick }: JobCardProps) {
           />
         </div>
       </Space>
+      </div>
     </Card>
   );
 }

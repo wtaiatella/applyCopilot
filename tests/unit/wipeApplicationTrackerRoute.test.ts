@@ -32,6 +32,9 @@ const mockTx = {
   jobFavorite: {
     deleteMany: jest.fn(),
   },
+  jobHidden: {
+    deleteMany: jest.fn(),
+  },
   jobAnalysis: {
     deleteMany: jest.fn(),
   },
@@ -95,6 +98,7 @@ describe("POST /api/admin/database/wipe-application-tracker", () => {
     mockTx.cV.deleteMany.mockResolvedValue({ count: 1 });
 
     mockTx.jobFavorite.deleteMany.mockResolvedValue({ count: 3 });
+    mockTx.jobHidden.deleteMany.mockResolvedValue({ count: 2 });
     mockTx.jobAnalysis.deleteMany.mockResolvedValue({ count: 4 });
 
     const res = await POST();
@@ -108,6 +112,7 @@ describe("POST /api/admin/database/wipe-application-tracker", () => {
       CVBullets: 8,
       CVs: 1,
       JobFavorites: 3,
+      JobHidden: 2,
       JobAnalyses: 4,
     });
 
@@ -126,6 +131,9 @@ describe("POST /api/admin/database/wipe-application-tracker", () => {
     expect(mockTx.jobFavorite.deleteMany).toHaveBeenCalledWith({
       where: { profileId: "prof-1" },
     });
+    expect(mockTx.jobHidden.deleteMany).toHaveBeenCalledWith({
+      where: { profileId: "prof-1" },
+    });
     expect(mockTx.jobAnalysis.deleteMany).toHaveBeenCalledWith({
       where: { profileId: "prof-1" },
     });
@@ -140,6 +148,7 @@ describe("POST /api/admin/database/wipe-application-tracker", () => {
     mockTx.cV.findMany.mockResolvedValue([]);
     mockTx.cV.deleteMany.mockResolvedValue({ count: 0 });
     mockTx.jobFavorite.deleteMany.mockResolvedValue({ count: 1 });
+    mockTx.jobHidden.deleteMany.mockResolvedValue({ count: 0 });
     mockTx.jobAnalysis.deleteMany.mockResolvedValue({ count: 0 });
 
     const res = await POST();
@@ -152,6 +161,7 @@ describe("POST /api/admin/database/wipe-application-tracker", () => {
       CVBullets: 0,
       CVs: 0,
       JobFavorites: 1,
+      JobHidden: 0,
       JobAnalyses: 0,
     });
 

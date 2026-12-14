@@ -12,10 +12,12 @@ import { SkillKind } from "@prisma/client";
 import type { ProfileFacts } from "@/lib/validation/profileFactsSchema";
 import type { JobFacts } from "@/lib/validation/jobFactsSchema";
 import type { UserPreferencesDTO } from "@/types/profile";
+import type { MatchBreakdown } from "@/types/matching";
 import { logger } from "@/lib/logging/logger";
 import { parseDays } from "@/lib/jobs/parse-days";
 import { compareScoredJobs } from "@/lib/jobs/ordering";
 import { toPreferencePeriod, type SalaryFit } from "@/lib/salary/salary";
+import { JobVisibilitySchema } from "@/lib/validation/applicationSchemas";
 
 // Stage-1 SQL prefilter pool size (STAGE1_POOL_SIZE, imported from job-query) is intentionally
 // decoupled from the client's requested page size (FR-12, spectech.md Architecture "Two-stage
@@ -67,6 +69,8 @@ interface ScoredJob {
   softSkillsMissing: string[];
   disqualified: boolean;
   disqualifyReason: string | null;
+  matchBreakdown: MatchBreakdown | null;
+  candidatePreferences: UserPreferencesDTO;
 }
 
 export async function GET(request: Request) {
@@ -83,6 +87,22 @@ export async function GET(request: Request) {
     const daysVal = searchParams.get("days");
     const limitVal = searchParams.get("limit");
     const minMatchVal = searchParams.get("minMatch");
+    const visibilityVal = searchParams.get("visibility");
+
+    const parsedVisibility = JobVisibilitySchema.safeParse(
+      visibilityVal ?? undefined,
+    );
+    if (!parsedVisibility.success) {
+      const details = parsedVisibility.error.issues.map((err) => ({
+        field: err.path.join(".") || "visibility",
+        message: err.message,
+      }));
+      return NextResponse.json(
+        { error: "Validation failed", details },
+        { status: 400 },
+      );
+    }
+    const visibility = parsedVisibility.data;
 
     const days = parseDays(daysVal);
     const rawLimit = limitVal ? parseInt(limitVal, 10) : 50;
@@ -126,6 +146,8 @@ export async function GET(request: Request) {
       profileEmbedding,
       days,
       STAGE1_POOL_SIZE,
+      profileRow?.id ?? null,
+      visibility,
     );
 
     let preferences: UserPreferencesDTO = DEFAULT_PREFERENCES;
@@ -210,6 +232,8 @@ export async function GET(request: Request) {
       currencyMismatch: 0,
       noPreference: 0,
       noJobAmount: 0,
+      salaryScore100: 0,
+      salaryScore50: 0,
     };
     const collectSalaryFit = (fit: SalaryFit): void => {
       switch (fit.reason) {
@@ -285,6 +309,11 @@ export async function GET(request: Request) {
             result.niceToHaveMissing.length;
           skillScoringCounters.penalizedSoftSkills +=
             result.softSkillsMissing.length;
+          if (result.breakdown.dimensions.salary === 50) {
+            salaryCounters.salaryScore50++;
+          } else {
+            salaryCounters.salaryScore100++;
+          }
         }
         return {
           ...job,
@@ -297,6 +326,8 @@ export async function GET(request: Request) {
           softSkillsMissing: result.softSkillsMissing,
           disqualified: result.disqualified,
           disqualifyReason: result.disqualifyReason,
+          matchBreakdown: result.breakdown,
+          candidatePreferences: preferences,
         };
       }
 
@@ -313,6 +344,8 @@ export async function GET(request: Request) {
         softSkillsMissing: [],
         disqualified: false,
         disqualifyReason: null,
+        matchBreakdown: null,
+        candidatePreferences: preferences,
       };
     });
 
@@ -372,7 +405,10 @@ export async function GET(request: Request) {
       softSkillsMissing: job.softSkillsMissing,
       disqualified: job.disqualified,
       disqualifyReason: job.disqualifyReason,
+      matchBreakdown: job.matchBreakdown,
+      candidatePreferences: job.candidatePreferences,
       favorite: favoritedJobIds.has(job.id),
+      hidden: visibility === "hidden",
       jobFacts: job.jobFacts
         ? {
             niceToHave: job.jobFacts.niceToHave,

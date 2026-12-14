@@ -2,6 +2,12 @@ import type { JobFacts } from "@/lib/validation/jobFactsSchema";
 import type { ProfileFacts } from "@/lib/validation/profileFactsSchema";
 import type { UserPreferencesDTO } from "@/types/profile";
 import { evaluateSalaryFit, type SalaryFit } from "@/lib/salary/salary";
+import {
+  MATCH_WEIGHTS,
+  type JobSalaryFitDTO,
+  type MatchBreakdown,
+  type MatchDimensions,
+} from "@/types/matching";
 
 /**
  * Pure Stage-2 composite scorer (spectech.md Architecture, Technical Decisions) — no
@@ -149,14 +155,14 @@ export function computeSeniorityFit(
 
 /**
  * Tri-state preference evaluation (Explicit Match=100 / Not Stated=70 / Explicit Conflict=0)
- * across 5 dimensions: worldwide, US work auth, visa/relocation, work mode, salary. A dimension
- * is only scored when the user has actually expressed a preference for it; if the user has no
- * preferences set at all, returns 100 (nothing to evaluate against).
+ * across 4 dimensions: worldwide, US work auth, visa/relocation, work mode (decoupled from
+ * salary, which is scored independently by `computeSalaryFitScore`). A dimension is only scored
+ * when the user has actually expressed a preference for it; if the user has no preferences set
+ * at all, returns 100 (nothing to evaluate against).
  */
 export function computePreferencesFit(
   jobFacts: JobFacts,
   prefs: UserPreferencesDTO,
-  onSalaryFit?: (fit: SalaryFit) => void,
 ): number {
   const subScores: number[] = [];
 
@@ -198,9 +204,15 @@ export function computePreferencesFit(
     subScores.push(75); // unstated work mode
   }
 
-  // Period- and currency-aware salary comparison (APC-44). Only COMPARED / COMPARED_INFERRED
-  // are scored; every other reason is neutral. A falsy preference amount is treated as unset.
-  const fit = evaluateSalaryFit(
+  if (subScores.length === 0) return 100; // user has no specific preferences set
+  return Math.round(subScores.reduce((a, b) => a + b, 0) / subScores.length);
+}
+
+function evaluateJobSalaryFit(
+  jobFacts: JobFacts,
+  prefs: UserPreferencesDTO,
+): SalaryFit {
+  return evaluateSalaryFit(
     {
       salaryMin: jobFacts.salaryMin ?? null,
       salaryMax: jobFacts.salaryMax ?? null,
@@ -215,20 +227,33 @@ export function computePreferencesFit(
       hourlyCurrency: prefs.hourlyCurrency ?? null,
     },
   );
-  onSalaryFit?.(fit);
-  if (fit.comparable && fit.jobAmount !== undefined && fit.prefAmount !== undefined) {
-    if (fit.jobAmount >= fit.prefAmount) {
-      subScores.push(100);
-    } else {
-      const ratio = fit.jobAmount / fit.prefAmount;
-      subScores.push(Math.max(0, Math.round(ratio * 80)));
-    }
-  } else {
-    subScores.push(75); // unstated / not comparable salary is neutral
-  }
+}
 
-  if (subScores.length === 0) return 100; // user has no specific preferences set
-  return Math.round(subScores.reduce((a, b) => a + b, 0) / subScores.length);
+function salaryScoreFromFit(fit: SalaryFit): number {
+  if (
+    fit.comparable &&
+    fit.jobAmount !== undefined &&
+    fit.prefAmount !== undefined &&
+    fit.jobAmount < fit.prefAmount
+  ) {
+    return 50;
+  }
+  return 100;
+}
+
+/**
+ * Non-penalizing Salary dimension score (APC-54): returns 100 when salary is unstated,
+ * non-comparable (missing preference / currency mismatch / blocked inference), or >= preference;
+ * returns 50 when comparable and < preference.
+ */
+export function computeSalaryFitScore(
+  jobFacts: JobFacts,
+  prefs: UserPreferencesDTO,
+  onSalaryFit?: (fit: SalaryFit) => void,
+): number {
+  const fit = evaluateJobSalaryFit(jobFacts, prefs);
+  onSalaryFit?.(fit);
+  return salaryScoreFromFit(fit);
 }
 
 export interface MatchScoreResult {
@@ -241,26 +266,15 @@ export interface MatchScoreResult {
   softSkillsMissing: string[];
   disqualified: boolean;
   disqualifyReason: string | null;
+  breakdown: MatchBreakdown;
 }
 
 /**
  * Stage-2 composite score for one Stage-1 candidate: weighted sum of must-have max-cosine
  * (0.45), nice-to-have max-cosine (0.15), soft-skills max-cosine (0.15), seniority fit (0.15),
- * and tri-state preferences fit (0.10) — unless `checkDisqualification` short-circuits to a
- * hard 0 (spectech.md FR-18/FR-19, rebalancing Spec 014's 0.45/0.15/0.20/0.20).
- *
- * `mustHaveScore`/`niceToHaveScore`/`softSkillsScore` and their per-item `*ItemScores` maps are
- * pre-fetched by the caller (`skillVectorLookupService.scoreMaxCosine`/`getMaxCosineScores`,
- * called from `GET /api/jobs/route.ts`) and passed in as plain data — this function stays
- * pure/no-I/O per its file-header contract (FR-12: no string-intersection comparison exists in
- * parallel to the vector comparison; `computeOverlap` has been removed as a scoring source).
- * `softSkillsScore` is computed the same way but isolated from the hard-skill vector space via
- * `SkillKind` (FR-03, FR-11) — the caller fetches `SOFT`-kind vectors separately.
- *
- * `skillMatchThreshold` (0-100) is `SystemConfig.SKILL_MATCH_DISPLAY_THRESHOLD` (historical
- * key name), read once per request by the caller and passed in — reused for both below-threshold
- * zeroing in `scoreMaxCosine` and `matchedSkills`/`missingSkills`/`niceToHaveMatched`/
- * `softSkillsMatched` classification (distinct from `SKILL_ALIAS_SIMILARITY_THRESHOLD`).
+ * conditions & preferences fit (0.05), and salary fit (0.05) — unless `checkDisqualification`
+ * short-circuits to a hard 0 (APC-54, `MATCH_WEIGHTS`). Even when disqualified, `breakdown`
+ * and skill arrays are populated for UI auditability.
  */
 export function computeMatchScore(
   job: {
@@ -278,19 +292,6 @@ export function computeMatchScore(
   onSalaryFit?: (fit: SalaryFit) => void,
 ): MatchScoreResult {
   const elimination = checkDisqualification(job.jobFacts, preferences);
-  if (elimination.disqualified) {
-    return {
-      score: 0,
-      matchedSkills: [],
-      missingSkills: [],
-      niceToHaveMatched: [],
-      niceToHaveMissing: [],
-      softSkillsMatched: [],
-      softSkillsMissing: [],
-      disqualified: true,
-      disqualifyReason: elimination.reason ?? null,
-    };
-  }
 
   const mustHaveScore = job.mustHaveScore;
   const niceToHaveScore = job.niceToHaveScore;
@@ -301,14 +302,48 @@ export function computeMatchScore(
     job.jobFacts.yearsExperienceMin,
     preferences.totalYearsExperience,
   );
-  const preferencesScore = computePreferencesFit(job.jobFacts, preferences, onSalaryFit);
+  const preferencesScore = computePreferencesFit(job.jobFacts, preferences);
+  const salaryFit = evaluateJobSalaryFit(job.jobFacts, preferences);
+  const salaryScore = salaryScoreFromFit(salaryFit);
 
-  const score =
-    mustHaveScore * 0.45 +
-    niceToHaveScore * 0.15 +
-    softSkillsScore * 0.15 +
-    seniorityScore * 0.15 +
-    preferencesScore * 0.1;
+  if (!elimination.disqualified) {
+    onSalaryFit?.(salaryFit);
+  }
+
+  const skillsText =
+    `${job.jobFacts.mustHave.join(" ")} ${job.jobFacts.niceToHave.join(" ")}`.toLowerCase();
+  const matchedExcludeKeywords = preferences.excludeKeywords.filter(
+    (keyword) => keyword.length > 0 && skillsText.includes(keyword.toLowerCase()),
+  );
+
+  const dimensions: MatchDimensions = {
+    mustHave: mustHaveScore,
+    niceToHave: niceToHaveScore,
+    softSkills: softSkillsScore,
+    seniority: seniorityScore,
+    preferences: preferencesScore,
+    salary: salaryScore,
+  };
+
+  const salaryFitDTO: JobSalaryFitDTO = {
+    comparable: salaryFit.comparable,
+    inferred: salaryFit.inferred,
+    reason: salaryFit.reason,
+    ...(salaryFit.family !== undefined ? { family: salaryFit.family } : {}),
+    ...(salaryFit.jobAmount !== undefined
+      ? { jobAmount: salaryFit.jobAmount }
+      : {}),
+    ...(salaryFit.prefAmount !== undefined
+      ? { prefAmount: salaryFit.prefAmount }
+      : {}),
+  };
+
+  const breakdown: MatchBreakdown = {
+    weights: MATCH_WEIGHTS,
+    dimensions,
+    salaryFit: salaryFitDTO,
+    matchedExcludeKeywords,
+  };
 
   // FR-17: an item counts as "matched" when its max-cosine similarity (already computed
   // per-item by the caller) reaches the shared FR-13 threshold, and "missing" otherwise —
@@ -332,6 +367,29 @@ export function computeMatchScore(
     (skill) => (job.softSkillsItemScores[skill] ?? 0) < skillMatchThreshold,
   );
 
+  if (elimination.disqualified) {
+    return {
+      score: 0,
+      matchedSkills,
+      missingSkills,
+      niceToHaveMatched,
+      niceToHaveMissing,
+      softSkillsMatched,
+      softSkillsMissing,
+      disqualified: true,
+      disqualifyReason: elimination.reason ?? null,
+      breakdown,
+    };
+  }
+
+  const score =
+    mustHaveScore * MATCH_WEIGHTS.mustHave +
+    niceToHaveScore * MATCH_WEIGHTS.niceToHave +
+    softSkillsScore * MATCH_WEIGHTS.softSkills +
+    seniorityScore * MATCH_WEIGHTS.seniority +
+    preferencesScore * MATCH_WEIGHTS.preferences +
+    salaryScore * MATCH_WEIGHTS.salary;
+
   return {
     score: Math.round(score),
     matchedSkills,
@@ -342,5 +400,6 @@ export function computeMatchScore(
     softSkillsMissing,
     disqualified: false,
     disqualifyReason: null,
+    breakdown,
   };
 }

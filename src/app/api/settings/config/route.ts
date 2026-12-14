@@ -1,10 +1,24 @@
 import { NextRequest, NextResponse } from "next/server";
 import { auth } from "@/lib/auth/auth";
 import { prisma } from "@/lib/db/prisma";
+import { logger } from "@/lib/logging/logger";
 import { getRetentionDays } from "@/services/jobCleanupService";
-import { jobRetentionDaysSchema } from "@/lib/validation/adminSchemas";
+import {
+  globalWorkerSettingsSchema,
+  type GlobalWorkerSettingsInput,
+} from "@/lib/validation/adminSchemas";
 
 export const dynamic = "force-dynamic";
+
+const SETTING_TO_CONFIG_KEY: Record<keyof GlobalWorkerSettingsInput, string> = {
+  globalScrapeInterval: "SCRAPER_GLOBAL_INTERVAL",
+  maxConcurrency: "SCRAPER_MAX_CONCURRENCY",
+  classifierConcurrency: "CLASSIFIER_CONCURRENCY",
+  rateLimitDelay: "SCRAPER_RATE_LIMIT_DELAY",
+  maxExtractionRetries: "SCRAPER_MAX_RETRIES",
+  userAgent: "SCRAPER_USER_AGENT",
+  jobRetentionDays: "SCRAPER_JOB_RETENTION_DAYS",
+};
 
 export async function GET() {
   const session = await auth();
@@ -47,8 +61,14 @@ export async function GET() {
       jobRetentionDays: await getRetentionDays(),
     });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : "Internal Server Error";
-    return NextResponse.json({ error: message }, { status: 500 });
+    logger.error("Failed to load global worker settings", {
+      error,
+      userId: session.user.id,
+    });
+    return NextResponse.json(
+      { error: "Failed to load global worker settings" },
+      { status: 500 },
+    );
   }
 }
 
@@ -59,79 +79,65 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const body = await req.json();
-    const {
-      globalScrapeInterval,
-      maxConcurrency,
-      classifierConcurrency,
-      rateLimitDelay,
-      maxExtractionRetries,
-      userAgent,
-      jobRetentionDays,
-    } = body;
-
-    if (classifierConcurrency !== undefined) {
-      const parsedConcurrency =
-        typeof classifierConcurrency === "number"
-          ? classifierConcurrency
-          : typeof classifierConcurrency === "string" && classifierConcurrency.trim() !== ""
-            ? Number(classifierConcurrency)
-            : NaN;
-
-      if (
-        !Number.isInteger(parsedConcurrency) ||
-        parsedConcurrency < 1 ||
-        parsedConcurrency > 10
-      ) {
-        return NextResponse.json(
-          {
-            error:
-              "Invalid classifierConcurrency: must be an integer between 1 and 10",
-          },
-          { status: 400 },
-        );
-      }
+    let body: unknown;
+    try {
+      body = await req.json();
+    } catch {
+      return NextResponse.json(
+        { error: "Invalid JSON body" },
+        { status: 400 },
+      );
     }
 
-    let validatedRetentionDays: number | undefined;
-    if (jobRetentionDays !== undefined) {
-      const parsedRetention = jobRetentionDaysSchema.safeParse(jobRetentionDays);
-      if (!parsedRetention.success) {
-        const details = parsedRetention.error.issues.map((err) => ({
-          field: ["jobRetentionDays", ...err.path].join("."),
-          message: err.message,
-        }));
-        return NextResponse.json(
-          { error: "Validation failed", details },
-          { status: 400 },
-        );
-      }
-      validatedRetentionDays = parsedRetention.data;
+    const parsed = globalWorkerSettingsSchema.safeParse(body);
+    if (!parsed.success) {
+      const details = parsed.error.issues.map((err) => ({
+        field: err.path.join("."),
+        message: err.message,
+      }));
+      return NextResponse.json(
+        { error: "Validation failed", details },
+        { status: 400 },
+      );
     }
 
-    const updates = [
-      { key: "SCRAPER_GLOBAL_INTERVAL", value: globalScrapeInterval !== undefined ? String(globalScrapeInterval) : undefined },
-      { key: "SCRAPER_MAX_CONCURRENCY", value: maxConcurrency !== undefined ? String(maxConcurrency) : undefined },
-      { key: "CLASSIFIER_CONCURRENCY", value: classifierConcurrency !== undefined ? String(classifierConcurrency) : undefined },
-      { key: "SCRAPER_RATE_LIMIT_DELAY", value: rateLimitDelay !== undefined ? String(rateLimitDelay) : undefined },
-      { key: "SCRAPER_MAX_RETRIES", value: maxExtractionRetries !== undefined ? String(maxExtractionRetries) : undefined },
-      { key: "SCRAPER_USER_AGENT", value: userAgent },
-      { key: "SCRAPER_JOB_RETENTION_DAYS", value: validatedRetentionDays !== undefined ? String(validatedRetentionDays) : undefined },
-    ];
+    const updates = (
+      Object.entries(parsed.data) as [
+        keyof GlobalWorkerSettingsInput,
+        number | string | undefined,
+      ][]
+    )
+      .filter(([, value]) => value !== undefined)
+      .map(([field, value]) => ({
+        key: SETTING_TO_CONFIG_KEY[field],
+        value: String(value),
+      }));
 
-    for (const update of updates) {
-      if (update.value !== undefined) {
-        await prisma.systemConfig.upsert({
+    await prisma.$transaction(async (tx) => {
+      for (const update of updates) {
+        await tx.systemConfig.upsert({
           where: { key: update.key },
           update: { value: update.value },
           create: { key: update.key, value: update.value },
         });
       }
-    }
+    });
+
+    logger.info("Global worker settings updated by admin", {
+      userId: session.user.id,
+      email: session.user.email,
+      updatedKeys: updates.map((u) => u.key),
+    });
 
     return NextResponse.json({ success: true });
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : "Internal Server Error";
-    return NextResponse.json({ error: message }, { status: 500 });
+    logger.error("Failed to update global worker settings", {
+      error,
+      userId: session.user.id,
+    });
+    return NextResponse.json(
+      { error: "Failed to update global worker settings" },
+      { status: 500 },
+    );
   }
 }

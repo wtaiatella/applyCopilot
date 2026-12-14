@@ -12,7 +12,7 @@ export const dynamic = "force-dynamic";
  * currently authenticated user:
  * - Deletes ApplicationEvents and Applications
  * - Deletes CVBullets (releasing all bullets/skills/summaries marked as in-use) and CVs
- * - Deletes JobFavorites and JobAnalyses
+ * - Deletes JobFavorites, JobHidden, and JobAnalyses
  *
  * Preserves User, UserProfile (experiences, projects, education, skills, summaries,
  * including any archived/soft-deleted items), and global JobListing records.
@@ -99,11 +99,16 @@ export async function POST() {
       });
       counts["CVs"] = cvDel.count;
 
-      // 3. JobFavorites & JobAnalyses
+      // 3. JobFavorites, JobHidden & JobAnalyses
       const favDel = await tx.jobFavorite.deleteMany({
         where: { profileId },
       });
       counts["JobFavorites"] = favDel.count;
+
+      const hiddenDel = await tx.jobHidden.deleteMany({
+        where: { profileId },
+      });
+      counts["JobHidden"] = hiddenDel.count;
 
       const analysisDel = await tx.jobAnalysis.deleteMany({
         where: { profileId },

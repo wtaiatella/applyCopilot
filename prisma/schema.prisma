@@ -85,6 +85,7 @@ model UserProfile {
   jobAnalyses     JobAnalysis[]
   applications    Application[]
   jobFavorites    JobFavorite[]
+  jobHidden       JobHidden[]
   preferences     UserPreferences?
 }
 
@@ -430,6 +431,7 @@ model JobListing {
   cvs                      CV[]
   applications             Application[]
   favorites                JobFavorite[]
+  hiddenBy                 JobHidden[]
 
   @@unique([portalId, externalJobId])
 }
@@ -549,6 +551,19 @@ model JobFavorite {
   jobListing JobListing  @relation(fields: [jobListingId], references: [id], onDelete: Restrict)
 
   @@unique([profileId, jobListingId])
+}
+
+model JobHidden {
+  id           String   @id @default(cuid())
+  profileId    String
+  jobListingId String
+  createdAt    DateTime @default(now())
+
+  profile    UserProfile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+  jobListing JobListing  @relation(fields: [jobListingId], references: [id], onDelete: Cascade)
+
+  @@unique([profileId, jobListingId])
+  @@index([profileId])
 }
 
 // --- Match Score Precision (015) ---

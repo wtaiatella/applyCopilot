@@ -3,7 +3,7 @@
  */
 import "@testing-library/jest-dom";
 import React from "react";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import JobCard, { type JobCardProps } from "@/components/jobs/JobCard";
 
 const baseJob: JobCardProps["job"] = {
@@ -73,6 +73,75 @@ describe("JobCard", () => {
       />,
     );
     expect(screen.getByText("Sync Profile")).toBeInTheDocument();
+  });
+
+  it("renders high-contrast active border, accent indicator, and ARIA semantics when selected", () => {
+    const { container, rerender } = render(
+      <JobCard job={baseJob} isSelected={false} onClick={() => {}} />,
+    );
+
+    const unselectedCard = container.querySelector(".ant-card");
+    expect(unselectedCard).not.toBeNull();
+    expect(unselectedCard).toHaveAttribute("aria-selected", "false");
+    expect(unselectedCard).not.toHaveAttribute("aria-current");
+    expect(screen.queryByTestId("job-card-active-indicator")).not.toBeInTheDocument();
+
+    rerender(<JobCard job={baseJob} isSelected={true} onClick={() => {}} />);
+
+    const selectedCard = container.querySelector(".ant-card");
+    expect(selectedCard).not.toBeNull();
+    expect(selectedCard).toHaveAttribute("aria-selected", "true");
+    expect(selectedCard).toHaveAttribute("aria-current", "true");
+    expect(selectedCard!.className).toEqual(expect.stringContaining("border-blue-400"));
+    expect(selectedCard!.className).toEqual(expect.stringContaining("ring-2"));
+    expect(selectedCard!.className).toEqual(expect.stringContaining("bg-blue-950/40"));
+    expect(screen.getByTestId("job-card-active-indicator")).toBeInTheDocument();
+  });
+
+  it("keeps full outer opacity on selected disqualified cards and moves muting to inner wrapper", () => {
+    const { container } = render(
+      <JobCard
+        job={{
+          ...baseJob,
+          matchScore: 0,
+          disqualified: true,
+          disqualifyReason: "Requires US work authorization",
+        }}
+        isSelected={true}
+        onClick={() => {}}
+      />,
+    );
+
+    const card = container.querySelector(".ant-card");
+    expect(card).not.toBeNull();
+    expect(card).toHaveAttribute("aria-selected", "true");
+    expect(card!.className).toEqual(expect.stringContaining("border-blue-400"));
+    expect(card!.className).not.toEqual(expect.stringContaining("opacity-60"));
+    expect(card!.className).not.toEqual(expect.stringContaining("grayscale"));
+    expect(screen.getByTestId("job-card-active-indicator")).toBeInTheDocument();
+
+    const innerMutedWrapper = card!.querySelector(".opacity-75");
+    expect(innerMutedWrapper).not.toBeNull();
+  });
+
+  it("supports keyboard Enter and Space selection on the card without hijacking inner buttons", () => {
+    const handleClick = jest.fn();
+    const { container } = render(
+      <JobCard job={baseJob} isSelected={false} onClick={handleClick} />,
+    );
+
+    const card = container.querySelector(".ant-card")!;
+    expect(card).toHaveAttribute("tabindex", "0");
+
+    fireEvent.keyDown(card, { key: "Enter" });
+    expect(handleClick).toHaveBeenCalledTimes(1);
+
+    fireEvent.keyDown(card, { key: " " });
+    expect(handleClick).toHaveBeenCalledTimes(2);
+
+    const favoriteBtn = screen.getByRole("button", { name: "Add to favorites" });
+    fireEvent.keyDown(favoriteBtn, { key: "Enter" });
+    expect(handleClick).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -148,5 +217,100 @@ describe("JobCard - compact salary line (APC-44)", () => {
     );
     expect(container.textContent).not.toMatch(/US\$/);
     expect(container.querySelector("[title*='US$']")).toBeNull();
+  });
+});
+
+describe("JobCard - Hide/Unhide action (APC-55)", () => {
+  it("renders Hide button by default and calls onHideToggle(id, true) without triggering card selection", () => {
+    const onSelect = jest.fn();
+    const onHideToggle = jest.fn();
+    render(
+      <JobCard
+        job={baseJob}
+        isSelected={false}
+        onClick={onSelect}
+        onHideToggle={onHideToggle}
+      />,
+    );
+
+    const hideBtn = screen.getByRole("button", { name: "Hide job" });
+    fireEvent.click(hideBtn);
+
+    expect(onHideToggle).toHaveBeenCalledTimes(1);
+    expect(onHideToggle).toHaveBeenCalledWith("job-1", true);
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("renders Unhide button when job.hidden is true and calls onHideToggle(id, false)", () => {
+    const onHideToggle = jest.fn();
+    render(
+      <JobCard
+        job={{ ...baseJob, hidden: true }}
+        isSelected={false}
+        onClick={() => {}}
+        onHideToggle={onHideToggle}
+      />,
+    );
+
+    const unhideBtn = screen.getByRole("button", { name: "Unhide job" });
+    fireEvent.click(unhideBtn);
+
+    expect(onHideToggle).toHaveBeenCalledTimes(1);
+    expect(onHideToggle).toHaveBeenCalledWith("job-1", false);
+  });
+
+  it("disables Hide/Unhide button while mutation is in-flight", () => {
+    const onHideToggle = jest.fn();
+    render(
+      <JobCard
+        job={baseJob}
+        isSelected={false}
+        onClick={() => {}}
+        onHideToggle={onHideToggle}
+        isHiding={true}
+      />,
+    );
+
+    const hideBtn = screen.getByRole("button", { name: "Hide job" });
+    expect(hideBtn).toBeDisabled();
+    fireEvent.click(hideBtn);
+    expect(onHideToggle).not.toHaveBeenCalled();
+  });
+
+  it("uses controlled job.favorite and onToggleFavorite when provided", () => {
+    const onSelect = jest.fn();
+    const onToggleFavorite = jest.fn();
+    const { rerender } = render(
+      <JobCard
+        job={{ ...baseJob, favorite: false }}
+        isSelected={false}
+        onClick={onSelect}
+        onToggleFavorite={onToggleFavorite}
+      />,
+    );
+
+    const favBtn = screen.getByRole("button", { name: "Add to favorites" });
+    expect(favBtn).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(favBtn);
+
+    expect(onToggleFavorite).toHaveBeenCalledTimes(1);
+    expect(onToggleFavorite).toHaveBeenCalledWith("job-1", true);
+    expect(onSelect).not.toHaveBeenCalled();
+
+    rerender(
+      <JobCard
+        job={{ ...baseJob, favorite: true }}
+        isSelected={false}
+        onClick={onSelect}
+        onToggleFavorite={onToggleFavorite}
+        isTogglingFavorite={true}
+      />,
+    );
+
+    const unfavBtn = screen.getByRole("button", {
+      name: "Remove from favorites",
+    });
+    expect(unfavBtn).toHaveAttribute("aria-pressed", "true");
+    expect(unfavBtn).toBeDisabled();
   });
 });

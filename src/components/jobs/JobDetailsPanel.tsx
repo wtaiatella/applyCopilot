@@ -23,6 +23,8 @@ import {
   AlertTriangle,
   Lightbulb,
   FileText,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 
 import ListingDates from "./ListingDates";
@@ -57,11 +59,14 @@ interface JobListing {
   jobFacts?: JobFactsSummary | null;
   matchBreakdown?: MatchBreakdown | null;
   candidatePreferences?: UserPreferencesDTO | null;
+  hidden?: boolean;
 }
 
-interface JobDetailsPanelProps {
+export interface JobDetailsPanelProps {
   job: JobListing;
   candidatePreferences?: UserPreferencesDTO | null;
+  onHideToggle?: (jobId: string, nextHidden: boolean) => void;
+  isHiding?: boolean;
 }
 
 interface AnalysisData {
@@ -75,7 +80,10 @@ interface AnalysisData {
 export default function JobDetailsPanel({
   job,
   candidatePreferences,
+  onHideToggle,
+  isHiding = false,
 }: JobDetailsPanelProps) {
+  const isHidden = Boolean(job.hidden);
   const router = useRouter();
   const [analysis, setAnalysis] = useState<AnalysisData | null>(null);
   const [checkingCache, setCheckingCache] = useState(false);
@@ -174,6 +182,16 @@ export default function JobDetailsPanel({
               {job.title}
             </Title>
             <Space size="middle" className="shrink-0">
+              <Button
+                type="default"
+                icon={isHidden ? <Eye size={14} /> : <EyeOff size={14} />}
+                onClick={() => onHideToggle?.(job.id, !isHidden)}
+                disabled={isHiding}
+                loading={isHiding}
+                aria-label={isHidden ? "Unhide job" : "Hide job"}
+              >
+                {isHidden ? "Unhide" : "Hide"}
+              </Button>
               <Button
                 type="primary"
                 icon={<FileText size={14} />}

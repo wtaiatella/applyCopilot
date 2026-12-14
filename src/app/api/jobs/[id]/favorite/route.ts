@@ -66,15 +66,22 @@ export async function PUT(req: Request, props: Params) {
 
     const profileId = profile.id;
     const { favorite } = parsed.data;
+    let clearedHidden = false;
 
     if (favorite) {
-      // Idempotent set: no-op if already favorited (unique on [profileId, jobListingId]).
-      await prisma.jobFavorite.upsert({
-        where: { profileId_jobListingId: { profileId, jobListingId } },
-        create: { profileId, jobListingId },
-        update: {},
+      // Idempotent set + atomic mutual exclusion: clear any JobHidden row in the same transaction.
+      clearedHidden = await prisma.$transaction(async (tx) => {
+        await tx.jobFavorite.upsert({
+          where: { profileId_jobListingId: { profileId, jobListingId } },
+          create: { profileId, jobListingId },
+          update: {},
+        });
+        const deletedHidden = await tx.jobHidden.deleteMany({
+          where: { profileId, jobListingId },
+        });
+        return deletedHidden.count > 0;
       });
-      logger.info("job_favorited", { profileId, jobListingId });
+      logger.info("job_favorited", { profileId, jobListingId, clearedHidden });
     } else {
       // Idempotent unset: no-op if no row exists.
       await prisma.jobFavorite.deleteMany({
@@ -83,7 +90,7 @@ export async function PUT(req: Request, props: Params) {
       logger.info("job_unfavorited", { profileId, jobListingId });
     }
 
-    return NextResponse.json({ jobListingId, favorite });
+    return NextResponse.json({ jobListingId, favorite, clearedHidden });
   } catch (error) {
     logger.error("Failed to set job favorite", { error });
     return NextResponse.json(

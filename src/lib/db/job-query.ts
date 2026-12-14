@@ -19,6 +19,9 @@ export interface JobSimilarityResult {
   mustHaveSimilarity: number | null;
 }
 
+/** Visibility mode for Stage-1 job retrieval (`active` excludes hidden, `hidden` includes only hidden). */
+export type JobVisibilityMode = "active" | "hidden";
+
 /** Single source of truth for the Stage-1 candidate pool size (default and upper bound). */
 export const STAGE1_POOL_SIZE = 300;
 
@@ -43,12 +46,21 @@ export const STAGE1_POOL_SIZE = 300;
  *   listings are NOT exempt from the cutoff — they age by `createdAt`.
  * @param poolSize Max number of Stage-1 candidates to return (default and cap: STAGE1_POOL_SIZE =
  *   300; clamped to an integer in [1, 300], non-finite values fall back to the default).
+ * @param profileId Optional UserProfile ID used to filter `"JobHidden"` rows before `LIMIT`.
+ * @param visibility `"active"` (default, `NOT EXISTS`) or `"hidden"` (`EXISTS`). When
+ *   `visibility === "hidden"` and `profileId` is null, returns `[]` without querying.
  */
 export async function getJobsWithSimilarity(
   profileEmbedding: number[] | null,
   daysLimit: number | null = 15,
   poolSize: number = STAGE1_POOL_SIZE,
+  profileId: string | null = null,
+  visibility: JobVisibilityMode = "active",
 ): Promise<JobSimilarityResult[]> {
+  if (visibility === "hidden" && !profileId) {
+    return [];
+  }
+
   // Guard against a non-finite/NaN caller-supplied value reaching Math.max/Math.min (which never
   // resolve NaN to a finite number) and, in turn, the raw SQL LIMIT/INTERVAL — fall back to this
   // function's own defaults, matching the defaults declared on its parameters.
@@ -64,66 +76,56 @@ export async function getJobsWithSimilarity(
     ),
   );
 
-  if (profileEmbedding && profileEmbedding.length === EMBEDDING_DIMENSION) {
-    const vectorStr = `[${profileEmbedding.join(",")}]`;
+  const hasEmbedding =
+    profileEmbedding !== null &&
+    profileEmbedding.length === EMBEDDING_DIMENSION;
 
+  const params: unknown[] = [];
+  let similaritySelect = `NULL as "mustHaveSimilarity"`;
+  if (hasEmbedding) {
+    params.push(`[${profileEmbedding.join(",")}]`);
     // Similarity as a percentage: (1 - cosine_distance) * 100 — aliased "mustHaveSimilarity"
     // (not "matchScore") because this is only the Stage-1 SQL prefilter score; the final,
     // client-facing matchScore is Stage 2's composite (spectech.md Technical Decisions).
-    return prisma.$queryRawUnsafe<JobSimilarityResult[]>(
-      `
-      SELECT
-        id,
-        "portalId",
-        "externalJobId",
-        title,
-        company,
-        location,
-        url,
-        "postedAt",
-        "createdAt",
-        "classificationStatus",
-        "isFullDescriptionFetched",
-        "fullDescription",
-        "jobFacts",
-        ((1 - (embedding <=> $1::vector)) * 100) as "mustHaveSimilarity"
-      FROM "JobListing"
-      WHERE "classificationStatus" = 'COMPLETED'
-        AND ($2::int IS NULL OR COALESCE("postedAt", "createdAt") >= NOW() - $2::int * INTERVAL '1 day')
-      ORDER BY COALESCE("postedAt", "createdAt") DESC, id ASC
-      LIMIT $3::int;
-      `,
-      vectorStr,
-      days,
-      maxPoolSize,
-    );
-  } else {
-    // Fallback: Return sorted by postedAt/createdAt descending, mustHaveSimilarity is null
-    return prisma.$queryRawUnsafe<JobSimilarityResult[]>(
-      `
-      SELECT
-        id,
-        "portalId",
-        "externalJobId",
-        title,
-        company,
-        location,
-        url,
-        "postedAt",
-        "createdAt",
-        "classificationStatus",
-        "isFullDescriptionFetched",
-        "fullDescription",
-        "jobFacts",
-        NULL as "mustHaveSimilarity"
-      FROM "JobListing"
-      WHERE "classificationStatus" = 'COMPLETED'
-        AND ($1::int IS NULL OR COALESCE("postedAt", "createdAt") >= NOW() - $1::int * INTERVAL '1 day')
-      ORDER BY COALESCE("postedAt", "createdAt") DESC, id ASC
-      LIMIT $2::int;
-      `,
-      days,
-      maxPoolSize,
-    );
+    similaritySelect = `((1 - (embedding <=> $${params.length}::vector)) * 100) as "mustHaveSimilarity"`;
   }
+
+  params.push(days);
+  const daysParam = `$${params.length}::int`;
+
+  let visibilityClause = "";
+  if (profileId) {
+    params.push(profileId);
+    const existsOp = visibility === "hidden" ? "EXISTS" : "NOT EXISTS";
+    visibilityClause = `\n        AND ${existsOp} (SELECT 1 FROM "JobHidden" jh WHERE jh."jobListingId" = "JobListing".id AND jh."profileId" = $${params.length})`;
+  }
+
+  params.push(maxPoolSize);
+  const limitParam = `$${params.length}::int`;
+
+  return prisma.$queryRawUnsafe<JobSimilarityResult[]>(
+    `
+      SELECT
+        id,
+        "portalId",
+        "externalJobId",
+        title,
+        company,
+        location,
+        url,
+        "postedAt",
+        "createdAt",
+        "classificationStatus",
+        "isFullDescriptionFetched",
+        "fullDescription",
+        "jobFacts",
+        ${similaritySelect}
+      FROM "JobListing"
+      WHERE "classificationStatus" = 'COMPLETED'
+        AND (${daysParam} IS NULL OR COALESCE("postedAt", "createdAt") >= NOW() - ${daysParam} * INTERVAL '1 day')${visibilityClause}
+      ORDER BY COALESCE("postedAt", "createdAt") DESC, id ASC
+      LIMIT ${limitParam};
+      `,
+    ...params,
+  );
 }

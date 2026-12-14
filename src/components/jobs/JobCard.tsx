@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import { Card, Typography, Space, Tag } from "antd";
-import { MapPin, Building2, Star } from "lucide-react";
+import { MapPin, Building2, Star, Eye, EyeOff } from "lucide-react";
 import MatchBadge from "./MatchBadge";
 import ListingDates from "./ListingDates";
 import { formatSalary, type FormattableSalary } from "@/lib/salary/format";
@@ -26,23 +26,52 @@ export interface JobCardProps {
     disqualified?: boolean;
     disqualifyReason?: string | null;
     favorite?: boolean;
+    hidden?: boolean;
     jobFacts?: FormattableSalary | null;
   };
   isSelected: boolean;
   onClick: () => void;
+  onHideToggle?: (jobId: string, nextHidden: boolean) => void;
+  isHiding?: boolean;
+  onToggleFavorite?: (jobId: string, nextFavorite: boolean) => void;
+  isTogglingFavorite?: boolean;
 }
 
-export default function JobCard({ job, isSelected, onClick }: JobCardProps) {
-  const [favorite, setFavorite] = useState(Boolean(job.favorite));
-  const [togglingFavorite, setTogglingFavorite] = useState(false);
+export default function JobCard({
+  job,
+  isSelected,
+  onClick,
+  onHideToggle,
+  isHiding = false,
+  onToggleFavorite,
+  isTogglingFavorite = false,
+}: JobCardProps) {
+  const [localFavorite, setLocalFavorite] = useState(Boolean(job.favorite));
+  const [localTogglingFavorite, setLocalTogglingFavorite] = useState(false);
+  const favorite = onToggleFavorite ? Boolean(job.favorite) : localFavorite;
+  const togglingFavorite = onToggleFavorite
+    ? isTogglingFavorite
+    : localTogglingFavorite;
+  const isHidden = Boolean(job.hidden);
+
+  const handleHideClick = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (isHiding) return;
+    onHideToggle?.(job.id, !isHidden);
+  };
 
   const toggleFavorite = async (e: React.MouseEvent) => {
     e.stopPropagation();
     if (togglingFavorite) return;
 
     const next = !favorite;
-    setFavorite(next); // optimistic
-    setTogglingFavorite(true);
+    if (onToggleFavorite) {
+      onToggleFavorite(job.id, next);
+      return;
+    }
+
+    setLocalFavorite(next); // optimistic fallback when onToggleFavorite is omitted
+    setLocalTogglingFavorite(true);
     try {
       const res = await fetch(`/api/jobs/${job.id}/favorite`, {
         method: "PUT",
@@ -51,9 +80,9 @@ export default function JobCard({ job, isSelected, onClick }: JobCardProps) {
       });
       if (!res.ok) throw new Error("Failed to update favorite");
     } catch {
-      setFavorite(!next); // revert on failure
+      setLocalFavorite(!next); // revert on failure
     } finally {
-      setTogglingFavorite(false);
+      setLocalTogglingFavorite(false);
     }
   };
 
@@ -113,12 +142,27 @@ export default function JobCard({ job, isSelected, onClick }: JobCardProps) {
           <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
+              onClick={handleHideClick}
+              disabled={isHiding}
+              aria-label={isHidden ? "Unhide job" : "Hide job"}
+              title={isHidden ? "Unhide job" : "Hide job"}
+              className="p-0.5 rounded hover:bg-zinc-800/60 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              {isHidden ? (
+                <Eye size={16} className="text-zinc-400 hover:text-zinc-200" />
+              ) : (
+                <EyeOff size={16} className="text-zinc-500 hover:text-zinc-300" />
+              )}
+            </button>
+            <button
+              type="button"
               onClick={toggleFavorite}
+              disabled={togglingFavorite}
               aria-label={
                 favorite ? "Remove from favorites" : "Add to favorites"
               }
               aria-pressed={favorite}
-              className="p-0.5 rounded hover:bg-zinc-800/60 transition-colors"
+              className="p-0.5 rounded hover:bg-zinc-800/60 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <Star
                 size={16}

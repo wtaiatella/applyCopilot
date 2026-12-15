@@ -92,7 +92,9 @@ export default function ManualJobDrawer({
   const [createdJobId, setCreatedJobId] = useState<string | null>(null);
   const activeJobId = jobId ?? createdJobId;
   const [saving, setSaving] = useState(false);
+  const [scraping, setScraping] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [scrapeWarning, setScrapeWarning] = useState<string | null>(null);
   const [saveResult, setSaveResult] = useState<ManualJobSaveResponse | null>(
     null,
   );
@@ -100,9 +102,72 @@ export default function ManualJobDrawer({
   const handleClose = () => {
     setCreatedJobId(null);
     setErrorMessage(null);
+    setScrapeWarning(null);
     setSaveResult(null);
     form.resetFields();
     onClose();
+  };
+
+  const handleScrapeUrl = async () => {
+    setErrorMessage(null);
+    setScrapeWarning(null);
+    try {
+      await form.validateFields(["url"]);
+    } catch {
+      return;
+    }
+
+    const rawUrl = form.getFieldValue("url")?.trim();
+    if (!rawUrl) {
+      setScrapeWarning("Please enter a job posting URL first.");
+      return;
+    }
+
+    setScraping(true);
+    try {
+      const res = await fetch("/api/jobs/manual/scrape", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: rawUrl }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        setErrorMessage(data?.error || "Failed to extract details from URL.");
+        return;
+      }
+
+      if (!data?.ok) {
+        setScrapeWarning(
+          data?.message ||
+            "This site blocks automated scraping. Please paste the job description below or fill in the fields manually.",
+        );
+        return;
+      }
+
+      const scraped = data.data as {
+        title?: string;
+        company?: string;
+        location?: string[];
+        fullDescription?: string;
+      };
+      const nextValues: Partial<ManualJobFormValues> = {};
+      if (scraped.title) nextValues.title = scraped.title;
+      if (scraped.company) nextValues.company = scraped.company;
+      if (Array.isArray(scraped.location) && scraped.location.length > 0) {
+        nextValues.location = scraped.location;
+      }
+      if (scraped.fullDescription) {
+        nextValues.fullDescription = scraped.fullDescription;
+      }
+      form.setFieldsValue(nextValues);
+    } catch {
+      setScrapeWarning(
+        "Could not reach the job posting URL. Please paste the job description below or fill in the fields manually.",
+      );
+    } finally {
+      setScraping(false);
+    }
   };
 
   const handleSave = async () => {
@@ -189,10 +254,20 @@ export default function ManualJobDrawer({
         {errorMessage && (
           <Alert
             type="error"
-            message={errorMessage}
+            title={errorMessage}
             showIcon
             closable
             onClose={() => setErrorMessage(null)}
+          />
+        )}
+
+        {scrapeWarning && (
+          <Alert
+            type="warning"
+            title={scrapeWarning}
+            showIcon
+            closable
+            onClose={() => setScrapeWarning(null)}
           />
         )}
 
@@ -200,16 +275,7 @@ export default function ManualJobDrawer({
           <Alert
             type="success"
             showIcon
-            message={
-              <div className="flex items-center justify-between gap-2">
-                <span>Job saved to Application Tracker</span>
-                <MatchBadge
-                  score={saveResult.matchScore}
-                  disqualified={saveResult.disqualified}
-                  disqualifyReason={saveResult.disqualifyReason}
-                />
-              </div>
-            }
+            title="Job saved to Application Tracker"
           />
         )}
 
@@ -226,28 +292,40 @@ export default function ManualJobDrawer({
             providesRelocationVisa: false,
           }}
         >
-          <Form.Item
-            name="url"
-            label="Job Posting URL (optional)"
-            rules={[
-              {
-                validator: async (_, value: string | undefined) => {
-                  const trimmed = value?.trim();
-                  if (!trimmed) return;
-                  if (!/^https?:\/\//i.test(trimmed)) {
-                    throw new Error("URL must use http:// or https://");
-                  }
-                  try {
-                    new URL(trimmed);
-                  } catch {
-                    throw new Error("Please enter a valid URL");
-                  }
+          <div className="flex items-start gap-2">
+            <Form.Item
+              name="url"
+              label="Job Posting URL (optional)"
+              className="flex-1"
+              rules={[
+                {
+                  validator: async (_, value: string | undefined) => {
+                    const trimmed = value?.trim();
+                    if (!trimmed) return;
+                    if (!/^https?:\/\//i.test(trimmed)) {
+                      throw new Error("URL must use http:// or https://");
+                    }
+                    try {
+                      new URL(trimmed);
+                    } catch {
+                      throw new Error("Please enter a valid URL");
+                    }
+                  },
                 },
-              },
-            ]}
-          >
-            <Input placeholder="https://company.com/careers/job-123" />
-          </Form.Item>
+              ]}
+            >
+              <Input placeholder="https://company.com/careers/job-123" />
+            </Form.Item>
+            <Form.Item label=" ">
+              <Button
+                onClick={handleScrapeUrl}
+                loading={scraping}
+                disabled={saving}
+              >
+                Extract from URL
+              </Button>
+            </Form.Item>
+          </div>
 
           <Row gutter={12}>
             <Col span={12}>
@@ -373,7 +451,12 @@ export default function ManualJobDrawer({
           <Row gutter={12}>
             <Col span={6}>
               <Form.Item name="yearsExperienceMin" label="Min Years Exp">
-                <InputNumber min={0} max={50} className="w-full" />
+                <InputNumber
+                  min={0}
+                  max={50}
+                  precision={0}
+                  className="w-full"
+                />
               </Form.Item>
             </Col>
             <Col span={6}>

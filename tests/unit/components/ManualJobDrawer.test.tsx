@@ -119,4 +119,83 @@ describe("ManualJobDrawer", () => {
     expect(screen.getByLabelText("Job Title")).toHaveValue("Backend Engineer");
     expect(screen.getByLabelText("Company")).toHaveValue("Acme Corp");
   });
+
+  it("populates form fields from Extract from URL without saving", async () => {
+    const onSaved = jest.fn();
+    global.fetch = jest.fn().mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        ok: true,
+        data: {
+          title: "Principal Architect",
+          company: "Initech",
+          location: ["Remote"],
+          fullDescription: "Design distributed systems.",
+        },
+      }),
+    });
+
+    render(
+      <ManualJobDrawer open={true} onClose={jest.fn()} onSaved={onSaved} />,
+    );
+
+    const extractBtn = screen.getByRole("button", {
+      name: "Extract from URL",
+    });
+
+    fireEvent.change(screen.getByLabelText("Job Posting URL (optional)"), {
+      target: { value: "https://initech.example.com/jobs/42" },
+    });
+
+    fireEvent.click(extractBtn);
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("Job Title")).toHaveValue(
+        "Principal Architect",
+      );
+    });
+
+    expect(screen.getByLabelText("Company")).toHaveValue("Initech");
+    expect(screen.getByLabelText("Full Job Description")).toHaveValue(
+      "Design distributed systems.",
+    );
+    expect(global.fetch).toHaveBeenCalledWith(
+      "/api/jobs/manual/scrape",
+      expect.objectContaining({ method: "POST" }),
+    );
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it("shows fallback warning and preserves existing form inputs when URL scraping is blocked", async () => {
+    global.fetch = jest.fn().mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        ok: false,
+        reason: "HTTP_BLOCKED",
+        message:
+          "This site blocks automated scraping. Please paste the job description below or fill in the fields manually.",
+      }),
+    });
+
+    render(
+      <ManualJobDrawer open={true} onClose={jest.fn()} onSaved={jest.fn()} />,
+    );
+
+    fireEvent.change(screen.getByLabelText("Job Title"), {
+      target: { value: "Existing Title" },
+    });
+    fireEvent.change(screen.getByLabelText("Job Posting URL (optional)"), {
+      target: { value: "https://blocked.example.com/jobs/1" },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Extract from URL" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/This site blocks automated scraping/i),
+      ).toBeInTheDocument();
+    });
+
+    expect(screen.getByLabelText("Job Title")).toHaveValue("Existing Title");
+  });
 });

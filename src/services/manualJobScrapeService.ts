@@ -5,7 +5,9 @@ import {
   assertSafeExternalUrl,
   createPinnedAgent,
   DnsNotFoundError,
+  pinnedFetch,
 } from "@/lib/scraper/ssrfGuard";
+import type { Agent } from "undici";
 
 export type ManualScrapeFailureReason =
   | "ROBOTS_BLOCKED"
@@ -228,7 +230,7 @@ export async function scrapeManualJobUrl(
 
     let response: Response;
     try {
-      const fetchInit: RequestInit & { dispatcher?: unknown } = {
+      const fetchInit: RequestInit & { dispatcher?: Agent } = {
         headers: {
           "User-Agent": MANUAL_SCRAPE_USER_AGENT,
           Accept: "text/html,application/xhtml+xml",
@@ -239,7 +241,7 @@ export async function scrapeManualJobUrl(
       if (pinnedAgent) {
         fetchInit.dispatcher = pinnedAgent;
       }
-      response = await fetch(target.url.toString(), fetchInit);
+      response = await pinnedFetch(target.url.toString(), fetchInit);
     } catch (error) {
       const isTimeout =
         error instanceof Error &&

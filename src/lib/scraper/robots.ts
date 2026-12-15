@@ -1,10 +1,12 @@
 import { logger } from "@/lib/logging/logger";
+import { pinnedFetch } from "@/lib/scraper/ssrfGuard";
+import type { Agent } from "undici";
 
 const ROBOTS_TIMEOUT_MS = 5_000;
 const ROBOTS_MAX_BYTES = 512 * 1024; // 512 KB
 
 export interface CheckRobotsOptions {
-  dispatcher?: unknown;
+  dispatcher?: Agent;
 }
 
 /**
@@ -70,7 +72,7 @@ export async function checkRobotsTxt(
     const urlObj = new URL(searchUrl);
     const robotsUrl = `${urlObj.protocol}//${urlObj.host}/robots.txt`;
 
-    const fetchInit: RequestInit & { dispatcher?: unknown } = {
+    const fetchInit: RequestInit & { dispatcher?: Agent } = {
       headers: { "User-Agent": userAgent },
       redirect: "error",
       signal: AbortSignal.timeout(ROBOTS_TIMEOUT_MS),
@@ -79,7 +81,7 @@ export async function checkRobotsTxt(
       fetchInit.dispatcher = options.dispatcher;
     }
 
-    const response = await fetch(robotsUrl, fetchInit);
+    const response = await pinnedFetch(robotsUrl, fetchInit);
     if (!response.ok) {
       // If robots.txt is not present (404) or fails to fetch, default to NOT blocked (false)
       return false;

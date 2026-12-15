@@ -22,6 +22,7 @@ jest.mock("@/lib/scraper/ssrfGuard", () => {
   return {
     ...actual,
     assertSafeExternalUrl: jest.fn(),
+    pinnedFetch: jest.fn((url: string, init: RequestInit) => fetch(url, init)),
   };
 });
 

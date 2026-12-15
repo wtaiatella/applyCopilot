@@ -1,6 +1,10 @@
 import * as dns from "node:dns/promises";
 import * as net from "node:net";
-import { Agent } from "undici";
+import {
+  Agent,
+  fetch as undiciFetch,
+  type RequestInit as UndiciRequestInit,
+} from "undici";
 
 /**
  * Error thrown when a user-supplied URL fails SSRF validation (disallowed
@@ -242,6 +246,25 @@ export function createPinnedAgent(
       },
     },
   });
+}
+
+/**
+ * Performs an HTTP fetch using `undici`'s `fetch` when a pinned `undici` `Agent`
+ * `dispatcher` is supplied (Node's global `fetch` uses an internal bundled `undici`
+ * and throws `InvalidArgumentError: invalid onRequestStart method` if given an
+ * `Agent` from the `undici` package). Falls back to `globalThis.fetch` otherwise.
+ */
+export async function pinnedFetch(
+  url: string,
+  init: RequestInit & { dispatcher?: Agent },
+): Promise<Response> {
+  if (init.dispatcher) {
+    return undiciFetch(
+      url,
+      init as unknown as UndiciRequestInit,
+    ) as unknown as Promise<Response>;
+  }
+  return fetch(url, init);
 }
 
 /**

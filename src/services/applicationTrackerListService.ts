@@ -13,6 +13,7 @@ interface TrackerListRawRow {
   deepAnalysisDone: boolean;
   cvStatus: "not_started" | "draft" | "applied";
   applicationStage: TrackerListRow["applicationStage"];
+  isManual: boolean;
 }
 
 /**
@@ -42,7 +43,8 @@ export async function getTrackerListRows(
         WHEN cv.status = 'DRAFT' THEN 'draft'
         ELSE 'not_started'
       END AS "cvStatus",
-      a.stage AS "applicationStage"
+      a.stage AS "applicationStage",
+      (jl."portalId" = 'manual' AND jl."createdByProfileId" = ${profileId}) AS "isManual"
     FROM "JobListing" jl
     LEFT JOIN "JobFavorite" fav ON fav."jobListingId" = jl.id AND fav."profileId" = ${profileId}
     LEFT JOIN "JobAnalysis" ja ON ja."jobId" = jl.id AND ja."profileId" = ${profileId}
@@ -66,5 +68,6 @@ export async function getTrackerListRows(
     deepAnalysisDone: row.deepAnalysisDone,
     cvStatus: row.cvStatus,
     applicationStage: row.applicationStage,
+    isManual: Boolean(row.isManual),
   }));
 }

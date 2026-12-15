@@ -1,11 +1,12 @@
 "use client";
 
-import { Suspense } from "react";
+import { Suspense, useState } from "react";
 import { useRouter, usePathname, useSearchParams } from "next/navigation";
-import { Segmented, Typography } from "antd";
-import { LayoutGrid, List as ListIcon } from "lucide-react";
+import { Button, Segmented, Typography } from "antd";
+import { LayoutGrid, List as ListIcon, Plus } from "lucide-react";
 import TrackerListView from "@/components/application-tracker/TrackerListView";
 import KanbanBoard from "@/components/application-tracker/KanbanBoard";
+import ManualJobDrawer from "@/components/application-tracker/ManualJobDrawer";
 
 const { Title } = Typography;
 
@@ -23,6 +24,8 @@ function ApplicationTrackerContent() {
   const searchParams = useSearchParams();
   const view: ViewMode =
     searchParams.get("view") === "board" ? "board" : "list";
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
 
   const setView = (next: ViewMode) => {
     const params = new URLSearchParams(searchParams.toString());
@@ -36,17 +39,40 @@ function ApplicationTrackerContent() {
         <Title level={2} style={{ margin: 0 }}>
           Application Tracker
         </Title>
-        <Segmented<ViewMode>
-          value={view}
-          onChange={setView}
-          options={[
-            { label: "List", value: "list", icon: <ListIcon size={14} /> },
-            { label: "Board", value: "board", icon: <LayoutGrid size={14} /> },
-          ]}
-        />
+        <div className="flex items-center gap-3">
+          <Button
+            type="primary"
+            icon={<Plus size={14} />}
+            onClick={() => setDrawerOpen(true)}
+          >
+            Add Manual Job
+          </Button>
+          <Segmented<ViewMode>
+            value={view}
+            onChange={setView}
+            options={[
+              { label: "List", value: "list", icon: <ListIcon size={14} /> },
+              {
+                label: "Board",
+                value: "board",
+                icon: <LayoutGrid size={14} />,
+              },
+            ]}
+          />
+        </div>
       </div>
 
-      {view === "board" ? <KanbanBoard /> : <TrackerListView />}
+      {view === "board" ? (
+        <KanbanBoard />
+      ) : (
+        <TrackerListView refreshKey={refreshKey} />
+      )}
+
+      <ManualJobDrawer
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        onSaved={() => setRefreshKey((k) => k + 1)}
+      />
     </div>
   );
 }

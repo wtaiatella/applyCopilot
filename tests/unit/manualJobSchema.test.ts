@@ -26,12 +26,22 @@ describe("manualJobSchema", () => {
       }
     });
 
-    it("rejects empty or invalid URLs", () => {
+    it("rejects empty, invalid, or non-http(s) URLs", () => {
       expect(ManualJobScrapeSchema.safeParse({ url: "" }).success).toBe(false);
       expect(
         ManualJobScrapeSchema.safeParse({ url: "not-a-url" }).success,
       ).toBe(false);
       expect(ManualJobScrapeSchema.safeParse({}).success).toBe(false);
+      expect(
+        ManualJobScrapeSchema.safeParse({ url: "javascript:alert(1)" }).success,
+      ).toBe(false);
+      expect(
+        ManualJobScrapeSchema.safeParse({ url: "data:text/html,<h1>x</h1>" })
+          .success,
+      ).toBe(false);
+      expect(
+        ManualJobScrapeSchema.safeParse({ url: "file:///etc/passwd" }).success,
+      ).toBe(false);
     });
   });
 
@@ -119,13 +129,35 @@ describe("manualJobSchema", () => {
       ).toBe(false);
     });
 
-    it("rejects malformed url when provided", () => {
-      const res = ManualJobSaveSchema.safeParse({
-        title: "Engineer",
-        company: "Acme",
-        url: "not-a-valid-url",
-      });
-      expect(res.success).toBe(false);
+    it("rejects malformed or non-http(s) url when provided", () => {
+      expect(
+        ManualJobSaveSchema.safeParse({
+          title: "Engineer",
+          company: "Acme",
+          url: "not-a-valid-url",
+        }).success,
+      ).toBe(false);
+      expect(
+        ManualJobSaveSchema.safeParse({
+          title: "Engineer",
+          company: "Acme",
+          url: "javascript:alert(1)",
+        }).success,
+      ).toBe(false);
+      expect(
+        ManualJobSaveSchema.safeParse({
+          title: "Engineer",
+          company: "Acme",
+          url: "data:text/html,hi",
+        }).success,
+      ).toBe(false);
+      expect(
+        ManualJobSaveSchema.safeParse({
+          title: "Engineer",
+          company: "Acme",
+          url: "file:///etc/passwd",
+        }).success,
+      ).toBe(false);
     });
 
     it("validates nested jobFacts against JobFactsSchema", () => {

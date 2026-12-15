@@ -18,7 +18,8 @@ export const ManualJobScrapeSchema = z.object({
     .trim()
     .min(1, "URL is required")
     .url("Please enter a valid URL")
-    .max(2048, "URL is too long"),
+    .max(2048, "URL is too long")
+    .refine((u) => /^https?:\/\//i.test(u), "URL must use http:// or https://"),
 });
 
 export type ManualJobScrapeInput = z.infer<typeof ManualJobScrapeSchema>;
@@ -49,7 +50,16 @@ export const ManualJobSaveSchema = z.object({
   url: z
     .preprocess(
       emptyStringToNull,
-      z.string().trim().url("Please enter a valid URL").max(2048).nullable(),
+      z
+        .string()
+        .trim()
+        .url("Please enter a valid URL")
+        .max(2048)
+        .refine(
+          (u) => /^https?:\/\//i.test(u),
+          "URL must use http:// or https://",
+        )
+        .nullable(),
     )
     .optional(),
   location: z

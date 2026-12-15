@@ -36,7 +36,13 @@ const applicationStageTag: Record<
  *
  * Rendered by `/application-tracker`'s List/Board toggle (Phase 5, T031).
  */
-export default function TrackerListView() {
+export interface TrackerListViewProps {
+  refreshKey?: number;
+}
+
+export default function TrackerListView({
+  refreshKey = 0,
+}: TrackerListViewProps) {
   const [rows, setRows] = useState<TrackerListRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -76,7 +82,7 @@ export default function TrackerListView() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [refreshKey]);
 
   // Same optimistic toggle pattern as JobCard.tsx's Favorite star (Jobs Matching), reused here
   // so the star is togglable from this list too, not just from Jobs Matching.

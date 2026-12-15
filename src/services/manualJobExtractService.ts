@@ -1,0 +1,139 @@
+import { generateJSON } from "@/lib/ai/aiClient";
+import { logger } from "@/lib/logging/logger";
+import { JobFactsSchema, type JobFacts } from "@/lib/validation/jobFactsSchema";
+import type { ManualJobExtractInput } from "@/lib/validation/manualJobSchema";
+import { canonicalizeJobFacts } from "@/services/jobClassificationService";
+
+export interface ManualJobExtractResult {
+  jobFacts: JobFacts;
+  suggestedTitle: string | null;
+  suggestedCompany: string | null;
+}
+
+interface RawManualExtractPayload {
+  suggestedTitle?: unknown;
+  suggestedCompany?: unknown;
+  jobFacts?: unknown;
+  mustHave?: unknown;
+  niceToHave?: unknown;
+  softSkills?: unknown;
+  seniority?: unknown;
+  yearsExperienceMin?: unknown;
+  employmentType?: unknown;
+  workMode?: unknown;
+  isWorldwide?: unknown;
+  requiresUsWorkAuth?: unknown;
+  providesRelocationVisa?: unknown;
+  location?: unknown;
+  salaryMin?: unknown;
+  salaryMax?: unknown;
+  currency?: unknown;
+  salaryPeriod?: unknown;
+}
+
+export class ManualJobExtractValidationError extends Error {
+  constructor(message = "Extracted job attributes failed validation") {
+    super(message);
+    this.name = "ManualJobExtractValidationError";
+  }
+}
+
+function normalizeOptionalString(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed.slice(0, 300) : null;
+}
+
+function buildManualExtractSystemPrompt(): string {
+  return `You are a technical job description analyzer. Extract structured attributes from a pasted job description for a candidate-matching system.
+
+Return ONLY a raw JSON object with exactly these top-level properties (no markdown, no commentary, no wrapping):
+{
+  "suggestedTitle": string | null,     // concise job title inferred from the posting if not already clear, or null
+  "suggestedCompany": string | null,   // hiring company name inferred from the posting if stated, or null
+  "jobFacts": {
+    "mustHave": string[],              // required technical skills, languages, frameworks, databases, tools (canonical vocabulary)
+    "niceToHave": string[],            // preferred/bonus technical skills
+    "softSkills": string[],            // required soft skills (e.g. "communication", "leadership")
+    "seniority": "junior" | "mid" | "senior" | "lead" | "principal" | null,
+    "yearsExperienceMin": number | null,
+    "employmentType": "permanent" | "contract" | "freelance" | null,
+    "workMode": "remote" | "hybrid" | "onsite" | null,
+    "isWorldwide": boolean | null,           // true ONLY if explicitly open worldwide / any country
+    "requiresUsWorkAuth": boolean | null,    // true ONLY if explicitly requires US work authorization / US citizenship
+    "providesRelocationVisa": boolean | null,// true ONLY if explicitly offers relocation/visa; false ONLY if explicitly refuses
+    "location": string | null,               // primary location/country if stated
+    "salaryMin": number | null,
+    "salaryMax": number | null,
+    "currency": string | null,               // ISO 4217 3-letter code (e.g. "USD", "EUR", "BRL")
+    "salaryPeriod": "HOURLY" | "MONTHLY" | "YEARLY" | null
+  }
+}
+
+Vocabulary normalization rules:
+1. Use canonical, widely-recognized names for technologies (e.g. "JavaScript" not "JS"; "PostgreSQL" not "Postgres"; "Node.js" not "NodeJS").
+2. Deduplicate and list one skill per entry (split "React/Redux" into "React", "Redux").
+3. If a field is not mentioned in the description, use null (or [] for array fields). Never guess boolean flags or salary period from silence.`;
+}
+
+function buildManualExtractUserPrompt(input: ManualJobExtractInput): string {
+  const headerLines: string[] = [];
+  if (input.title?.trim()) {
+    headerLines.push(`Provided Title: ${input.title.trim()}`);
+  }
+  if (input.company?.trim()) {
+    headerLines.push(`Provided Company: ${input.company.trim()}`);
+  }
+  const header = headerLines.length > 0 ? `${headerLines.join("\n")}\n\n` : "";
+
+  return `${header}Raw Job Description:
+${input.fullDescription}`;
+}
+
+/**
+ * Extracts structured `JobFacts` (and optional title/company suggestions) from
+ * a pasted job description via the interactive `"jobs.manualExtract"` LiteLLM
+ * route. Does NOT persist anything to the database.
+ */
+export async function extractManualJobDetails(
+  input: ManualJobExtractInput,
+): Promise<ManualJobExtractResult> {
+  logger.info("manual_job_extract_started", {
+    descriptionLength: input.fullDescription.length,
+    hasTitle: Boolean(input.title?.trim()),
+    hasCompany: Boolean(input.company?.trim()),
+  });
+
+  const raw = await generateJSON<RawManualExtractPayload>(
+    buildManualExtractUserPrompt(input),
+    "jobs.manualExtract",
+    buildManualExtractSystemPrompt(),
+  );
+
+  const rawFactsSource =
+    raw &&
+    typeof raw === "object" &&
+    raw.jobFacts !== undefined &&
+    raw.jobFacts !== null &&
+    typeof raw.jobFacts === "object"
+      ? raw.jobFacts
+      : raw;
+
+  const canonicalized = await canonicalizeJobFacts(rawFactsSource as JobFacts, {
+    isWorker: false,
+  });
+
+  const parsed = JobFactsSchema.safeParse(canonicalized);
+  if (!parsed.success) {
+    logger.warn("manual_job_extract_schema_invalid", {
+      issueCount: parsed.error.issues.length,
+    });
+    throw new ManualJobExtractValidationError();
+  }
+
+  return {
+    jobFacts: parsed.data,
+    suggestedTitle: normalizeOptionalString(raw?.suggestedTitle),
+    suggestedCompany: normalizeOptionalString(raw?.suggestedCompany),
+  };
+}

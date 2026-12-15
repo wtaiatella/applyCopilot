@@ -93,6 +93,7 @@ export default function ManualJobDrawer({
   const activeJobId = jobId ?? createdJobId;
   const [saving, setSaving] = useState(false);
   const [scraping, setScraping] = useState(false);
+  const [extracting, setExtracting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [scrapeWarning, setScrapeWarning] = useState<string | null>(null);
   const [saveResult, setSaveResult] = useState<ManualJobSaveResponse | null>(
@@ -170,6 +171,102 @@ export default function ManualJobDrawer({
     }
   };
 
+  const handleAnalyzeWithAI = async () => {
+    setErrorMessage(null);
+    const fullDescription =
+      (form.getFieldValue("fullDescription") as string | undefined)?.trim() ??
+      "";
+    if (fullDescription.length < 20) {
+      setErrorMessage(
+        "Please paste a job description (at least 20 characters) before analyzing with AI.",
+      );
+      return;
+    }
+
+    setExtracting(true);
+    try {
+      const res = await fetch("/api/jobs/manual/extract", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fullDescription,
+          title:
+            (form.getFieldValue("title") as string | undefined)?.trim() || null,
+          company:
+            (form.getFieldValue("company") as string | undefined)?.trim() ||
+            null,
+        }),
+      });
+
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setErrorMessage(
+          data?.error ||
+            "AI service temporarily unavailable. Please try again later.",
+        );
+        return;
+      }
+
+      const extracted = data as {
+        jobFacts?: JobFacts;
+        suggestedTitle?: string | null;
+        suggestedCompany?: string | null;
+      };
+
+      const nextValues: Partial<ManualJobFormValues> = {};
+      const currentTitle = (
+        form.getFieldValue("title") as string | undefined
+      )?.trim();
+      const currentCompany = (
+        form.getFieldValue("company") as string | undefined
+      )?.trim();
+      const currentLocation = form.getFieldValue("location") as
+        | string[]
+        | undefined;
+
+      if (!currentTitle && extracted.suggestedTitle) {
+        nextValues.title = extracted.suggestedTitle;
+      }
+      if (!currentCompany && extracted.suggestedCompany) {
+        nextValues.company = extracted.suggestedCompany;
+      }
+
+      if (extracted.jobFacts) {
+        const facts = extracted.jobFacts;
+        nextValues.mustHave = facts.mustHave ?? [];
+        nextValues.niceToHave = facts.niceToHave ?? [];
+        nextValues.softSkills = facts.softSkills ?? [];
+        nextValues.seniority = facts.seniority ?? undefined;
+        nextValues.yearsExperienceMin = facts.yearsExperienceMin ?? null;
+        nextValues.employmentType = facts.employmentType ?? undefined;
+        nextValues.workMode = facts.workMode ?? undefined;
+        nextValues.isWorldwide = Boolean(facts.isWorldwide);
+        nextValues.requiresUsWorkAuth = Boolean(facts.requiresUsWorkAuth);
+        nextValues.providesRelocationVisa = Boolean(
+          facts.providesRelocationVisa,
+        );
+        nextValues.salaryMin = facts.salaryMin ?? null;
+        nextValues.salaryMax = facts.salaryMax ?? null;
+        nextValues.currency = facts.currency ?? undefined;
+        nextValues.salaryPeriod = facts.salaryPeriod ?? undefined;
+        if (
+          (!currentLocation || currentLocation.length === 0) &&
+          facts.location
+        ) {
+          nextValues.location = [facts.location];
+        }
+      }
+
+      form.setFieldsValue(nextValues);
+    } catch {
+      setErrorMessage(
+        "Network error while analyzing job description. You can still fill in the fields manually and save.",
+      );
+    } finally {
+      setExtracting(false);
+    }
+  };
+
   const handleSave = async () => {
     setErrorMessage(null);
     let values: ManualJobFormValues;
@@ -243,7 +340,12 @@ export default function ManualJobDrawer({
           </div>
           <Space>
             <Button onClick={handleClose}>Done</Button>
-            <Button type="primary" loading={saving} onClick={handleSave}>
+            <Button
+              type="primary"
+              loading={saving}
+              disabled={scraping || extracting}
+              onClick={handleSave}
+            >
               Save
             </Button>
           </Space>
@@ -320,7 +422,7 @@ export default function ManualJobDrawer({
               <Button
                 onClick={handleScrapeUrl}
                 loading={scraping}
-                disabled={saving}
+                disabled={saving || extracting}
               >
                 Extract from URL
               </Button>
@@ -374,6 +476,16 @@ export default function ManualJobDrawer({
               placeholder="Paste the job description here..."
             />
           </Form.Item>
+
+          <div className="mb-4 flex justify-end">
+            <Button
+              onClick={handleAnalyzeWithAI}
+              loading={extracting}
+              disabled={saving || scraping}
+            >
+              Analyze with AI
+            </Button>
+          </div>
 
           <Form.Item name="mustHave" label="Must-Have Skills">
             <Select

@@ -8,6 +8,7 @@ export type AIRouteId =
   | "cv.parse.skills"
   | "jobs.classification"
   | "jobs.deepAnalysis"
+  | "jobs.manualExtract"
   | "profile.summaryGenerate"
   | "profile.bulletReviewAll"
   | "profile.bulletImprove"
@@ -78,7 +79,9 @@ export class AIWorkerBackoffError extends Error {
   constructor(
     message = "All free-tier AI models and local fallbacks are currently exhausted. Worker pausing for 5 minutes.",
     exhaustionReason: PoolExhaustionReason = "MINUTE_QUOTA",
-    retryAfterSeconds: number | null = exhaustionReason === "MINUTE_QUOTA" ? 60 : null,
+    retryAfterSeconds: number | null = exhaustionReason === "MINUTE_QUOTA"
+      ? 60
+      : null,
   ) {
     super(message);
     this.name = "AIWorkerBackoffError";
@@ -144,7 +147,9 @@ export function throwGatewayUnavailable(
   throw new AIServiceUnavailableError(SANITIZED_UNAVAILABLE_MESSAGE);
 }
 
-function parseRetryAfterSeconds(headerValue: string | null | undefined): number | null {
+function parseRetryAfterSeconds(
+  headerValue: string | null | undefined,
+): number | null {
   if (!headerValue) return null;
   const parsed = Number(headerValue);
   if (Number.isFinite(parsed) && parsed > 0) {

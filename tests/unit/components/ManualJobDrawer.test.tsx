@@ -198,4 +198,100 @@ describe("ManualJobDrawer", () => {
 
     expect(screen.getByLabelText("Job Title")).toHaveValue("Existing Title");
   });
+
+  it("populates structured fields from Analyze with AI without saving", async () => {
+    const onSaved = jest.fn();
+    global.fetch = jest.fn().mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        suggestedTitle: "Staff Platform Engineer",
+        suggestedCompany: "Beta Systems",
+        jobFacts: {
+          mustHave: ["TypeScript", "PostgreSQL"],
+          niceToHave: ["Docker"],
+          softSkills: ["Leadership"],
+          seniority: "lead",
+          yearsExperienceMin: 7,
+          employmentType: "permanent",
+          workMode: "remote",
+          isWorldwide: true,
+          requiresUsWorkAuth: false,
+          providesRelocationVisa: false,
+          location: "Remote",
+          salaryMin: 140000,
+          salaryMax: 180000,
+          currency: "USD",
+          salaryPeriod: "YEARLY",
+        },
+      }),
+    });
+
+    render(
+      <ManualJobDrawer open={true} onClose={jest.fn()} onSaved={onSaved} />,
+    );
+
+    fireEvent.change(screen.getByLabelText("Full Job Description"), {
+      target: {
+        value:
+          "Seeking a Staff Platform Engineer experienced in TypeScript and PostgreSQL.",
+      },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Analyze with AI" }));
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("Job Title")).toHaveValue(
+        "Staff Platform Engineer",
+      );
+    });
+
+    expect(screen.getByLabelText("Company")).toHaveValue("Beta Systems");
+    expect(screen.getByLabelText("Currency")).toHaveValue("USD");
+    expect(screen.getByText("TypeScript")).toBeInTheDocument();
+    expect(screen.getByText("PostgreSQL")).toBeInTheDocument();
+    expect(global.fetch).toHaveBeenCalledWith(
+      "/api/jobs/manual/extract",
+      expect.objectContaining({ method: "POST" }),
+    );
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  it("shows sanitized 503 error alert and preserves user inputs when Analyze with AI fails", async () => {
+    global.fetch = jest.fn().mockResolvedValueOnce({
+      ok: false,
+      status: 503,
+      json: async () => ({
+        error: "AI service temporarily unavailable. Please try again later.",
+      }),
+    });
+
+    render(
+      <ManualJobDrawer open={true} onClose={jest.fn()} onSaved={jest.fn()} />,
+    );
+
+    fireEvent.change(screen.getByLabelText("Job Title"), {
+      target: { value: "My Custom Title" },
+    });
+    fireEvent.change(screen.getByLabelText("Full Job Description"), {
+      target: {
+        value:
+          "Seeking a Staff Platform Engineer experienced in TypeScript and PostgreSQL.",
+      },
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Analyze with AI" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          "AI service temporarily unavailable. Please try again later.",
+        ),
+      ).toBeInTheDocument();
+    });
+
+    expect(screen.getByLabelText("Job Title")).toHaveValue("My Custom Title");
+    expect(screen.getByLabelText("Full Job Description")).toHaveValue(
+      "Seeking a Staff Platform Engineer experienced in TypeScript and PostgreSQL.",
+    );
+  });
 });

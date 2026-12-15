@@ -406,7 +406,7 @@ export default function ManualJobDrawer({
       open={open}
       onClose={handleClose}
       placement="right"
-      width={640}
+      size="40%"
       destroyOnHidden
       title={activeJobId ? "Edit Manual Job" : "Add Manual Job"}
       footer={
@@ -578,44 +578,24 @@ export default function ManualJobDrawer({
               />
             </Form.Item>
 
-            <Row gutter={12}>
-              <Col span={12}>
-                <Form.Item name="niceToHave" label="Nice-to-Have Skills">
-                  <Select
-                    mode="tags"
-                    tokenSeparators={[","]}
-                    placeholder="Docker, GraphQL..."
-                  />
-                </Form.Item>
-              </Col>
-              <Col span={12}>
-                <Form.Item name="softSkills" label="Soft Skills">
-                  <Select
-                    mode="tags"
-                    tokenSeparators={[","]}
-                    placeholder="Leadership, Communication..."
-                  />
-                </Form.Item>
-              </Col>
-            </Row>
+            <Form.Item name="niceToHave" label="Nice-to-Have Skills">
+              <Select
+                mode="tags"
+                tokenSeparators={[","]}
+                placeholder="Docker, GraphQL..."
+              />
+            </Form.Item>
+
+            <Form.Item name="softSkills" label="Soft Skills">
+              <Select
+                mode="tags"
+                tokenSeparators={[","]}
+                placeholder="Leadership, Communication..."
+              />
+            </Form.Item>
 
             <Row gutter={12}>
-              <Col span={8}>
-                <Form.Item name="seniority" label="Seniority">
-                  <Select
-                    allowClear
-                    placeholder="Select..."
-                    options={[
-                      { label: "Junior", value: "junior" },
-                      { label: "Mid", value: "mid" },
-                      { label: "Senior", value: "senior" },
-                      { label: "Lead", value: "lead" },
-                      { label: "Principal", value: "principal" },
-                    ]}
-                  />
-                </Form.Item>
-              </Col>
-              <Col span={8}>
+              <Col span={12}>
                 <Form.Item name="workMode" label="Work Mode">
                   <Select
                     allowClear
@@ -628,7 +608,7 @@ export default function ManualJobDrawer({
                   />
                 </Form.Item>
               </Col>
-              <Col span={8}>
+              <Col span={12}>
                 <Form.Item name="employmentType" label="Employment Type">
                   <Select
                     allowClear
@@ -644,7 +624,22 @@ export default function ManualJobDrawer({
             </Row>
 
             <Row gutter={12}>
-              <Col span={6}>
+              <Col span={12}>
+                <Form.Item name="seniority" label="Seniority">
+                  <Select
+                    allowClear
+                    placeholder="Select..."
+                    options={[
+                      { label: "Junior", value: "junior" },
+                      { label: "Mid", value: "mid" },
+                      { label: "Senior", value: "senior" },
+                      { label: "Lead", value: "lead" },
+                      { label: "Principal", value: "principal" },
+                    ]}
+                  />
+                </Form.Item>
+              </Col>
+              <Col span={12}>
                 <Form.Item name="yearsExperienceMin" label="Min Years Exp">
                   <InputNumber
                     min={0}
@@ -654,6 +649,9 @@ export default function ManualJobDrawer({
                   />
                 </Form.Item>
               </Col>
+            </Row>
+
+            <Row gutter={12}>
               <Col span={6}>
                 <Form.Item name="salaryMin" label="Salary Min">
                   <InputNumber min={0} max={10000000} className="w-full" />
@@ -669,10 +667,7 @@ export default function ManualJobDrawer({
                   <Input maxLength={3} placeholder="USD" />
                 </Form.Item>
               </Col>
-            </Row>
-
-            <Row gutter={12}>
-              <Col span={8}>
+              <Col span={6}>
                 <Form.Item name="salaryPeriod" label="Salary Period">
                   <Select
                     allowClear
@@ -685,7 +680,10 @@ export default function ManualJobDrawer({
                   />
                 </Form.Item>
               </Col>
-              <Col span={5}>
+            </Row>
+
+            <Row gutter={12}>
+              <Col span={8}>
                 <Form.Item
                   name="isWorldwide"
                   label="Worldwide"
@@ -694,7 +692,7 @@ export default function ManualJobDrawer({
                   <Switch />
                 </Form.Item>
               </Col>
-              <Col span={6}>
+              <Col span={8}>
                 <Form.Item
                   name="requiresUsWorkAuth"
                   label="US Auth Req."
@@ -703,7 +701,7 @@ export default function ManualJobDrawer({
                   <Switch />
                 </Form.Item>
               </Col>
-              <Col span={5}>
+              <Col span={8}>
                 <Form.Item
                   name="providesRelocationVisa"
                   label="Visa/Reloc."

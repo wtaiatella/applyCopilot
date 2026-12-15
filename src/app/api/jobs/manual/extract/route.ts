@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
 import { AIServiceUnavailableError } from "@/lib/ai/aiClient";
+import {
+  AiRateLimitExceededError,
+  assertAiRateLimit,
+} from "@/lib/ai/aiRateLimit";
 import { auth } from "@/lib/auth/auth";
 import { logger } from "@/lib/logging/logger";
 import { ManualJobExtractSchema } from "@/lib/validation/manualJobSchema";
@@ -37,9 +41,14 @@ export async function POST(req: Request) {
       );
     }
 
+    await assertAiRateLimit(userId, "manual_job_extract", 30);
+
     const result = await extractManualJobDetails(parsed.data);
     return NextResponse.json(result, { status: 200 });
   } catch (error) {
+    if (error instanceof AiRateLimitExceededError) {
+      return NextResponse.json({ error: error.message }, { status: 429 });
+    }
     if (error instanceof AIServiceUnavailableError) {
       logger.warn("manual_job_extract_failed", {
         userId,

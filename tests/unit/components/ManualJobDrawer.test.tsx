@@ -317,7 +317,7 @@ describe("ManualJobDrawer", () => {
             softSkills: [],
             seniority: "lead",
             yearsExperienceMin: 7,
-            employmentType: "full-time",
+            employmentType: "permanent",
             workMode: "remote",
             isWorldwide: true,
             requiresUsWorkAuth: false,

@@ -171,6 +171,19 @@ export async function syncManualJobEmbedding(
   mustHave: string[],
 ): Promise<void> {
   if (mustHave.length === 0) {
+    try {
+      await prisma.$executeRaw`
+        UPDATE "JobListing"
+        SET "embedding" = NULL, "updatedAt" = NOW()
+        WHERE "id" = ${jobId}
+      `;
+    } catch (err) {
+      logger.warn("manual_job_embedding_clear_failed", {
+        userId,
+        jobId,
+        errorCategory: err instanceof Error ? err.name : "UnknownError",
+      });
+    }
     return;
   }
 

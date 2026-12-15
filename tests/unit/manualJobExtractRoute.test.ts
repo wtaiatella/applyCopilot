@@ -3,6 +3,10 @@
  */
 import { POST } from "@/app/api/jobs/manual/extract/route";
 import { AIServiceUnavailableError } from "@/lib/ai/aiClient";
+import {
+  AiRateLimitExceededError,
+  assertAiRateLimit,
+} from "@/lib/ai/aiRateLimit";
 import { auth } from "@/lib/auth/auth";
 import { extractManualJobDetails } from "@/services/manualJobExtractService";
 
@@ -10,11 +14,22 @@ jest.mock("@/lib/auth/auth", () => ({
   auth: jest.fn(),
 }));
 
+jest.mock("@/lib/ai/aiRateLimit", () => {
+  const actual = jest.requireActual("@/lib/ai/aiRateLimit");
+  return {
+    ...actual,
+    assertAiRateLimit: jest.fn(),
+  };
+});
+
 jest.mock("@/services/manualJobExtractService", () => ({
   extractManualJobDetails: jest.fn(),
 }));
 
 const mockedAuth = auth as jest.MockedFunction<typeof auth>;
+const mockedAssertAiRateLimit = assertAiRateLimit as jest.MockedFunction<
+  typeof assertAiRateLimit
+>;
 const mockedExtractManualJobDetails =
   extractManualJobDetails as jest.MockedFunction<
     typeof extractManualJobDetails
@@ -23,6 +38,30 @@ const mockedExtractManualJobDetails =
 describe("POST /api/jobs/manual/extract", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockedAssertAiRateLimit.mockResolvedValue(undefined);
+  });
+
+  it("returns 429 when daily AI rate limit is exceeded", async () => {
+    mockedAuth.mockResolvedValueOnce({ user: { id: "user-1" } } as never);
+    mockedAssertAiRateLimit.mockRejectedValueOnce(
+      new AiRateLimitExceededError("manual_job_extract", 30),
+    );
+
+    const req = new Request("http://localhost/api/jobs/manual/extract", {
+      method: "POST",
+      body: JSON.stringify({
+        fullDescription:
+          "We are looking for a Senior Backend Engineer with TypeScript and PostgreSQL.",
+      }),
+    });
+    const res = await POST(req);
+    expect(res.status).toBe(429);
+    expect(mockedAssertAiRateLimit).toHaveBeenCalledWith(
+      "user-1",
+      "manual_job_extract",
+      30,
+    );
+    expect(mockedExtractManualJobDetails).not.toHaveBeenCalled();
   });
 
   it("returns 401 when unauthenticated", async () => {

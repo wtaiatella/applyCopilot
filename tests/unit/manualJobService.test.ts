@@ -335,6 +335,38 @@ describe("manualJobService", () => {
         disqualifyReason: null,
       });
     });
+
+    it("clears embedding to NULL when mustHave is empty on update", async () => {
+      (prisma.$queryRaw as jest.Mock).mockResolvedValue([
+        {
+          id: "profile-1",
+          embeddingText: null,
+          profileFacts: null,
+        },
+      ]);
+      (prisma.jobListing.findUnique as jest.Mock).mockResolvedValue({
+        id: "job-123",
+        portalId: "manual",
+        createdByProfileId: "profile-1",
+      });
+      (prisma.jobListing.update as jest.Mock).mockResolvedValue({
+        id: "job-123",
+      });
+      (prisma.$executeRaw as jest.Mock).mockResolvedValue(1);
+
+      await updateManualJob("user-1", "job-123", {
+        title: "Principal Backend Engineer",
+        company: "Acme Corp",
+        location: [],
+        jobFacts: {
+          ...EMPTY_JOB_FACTS,
+          mustHave: [],
+        },
+      });
+
+      expect(generateEmbedding).not.toHaveBeenCalled();
+      expect(prisma.$executeRaw).toHaveBeenCalledTimes(1);
+    });
   });
 
   describe("computeSingleJobMatchScore", () => {

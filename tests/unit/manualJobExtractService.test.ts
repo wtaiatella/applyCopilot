@@ -72,6 +72,11 @@ describe("manualJobExtractService", () => {
     });
 
     expect(mockedGenerateJSON).toHaveBeenCalledWith(
+      expect.stringContaining("<untrusted_job_data>"),
+      "jobs.manualExtract",
+      expect.stringContaining("<untrusted_job_data>"),
+    );
+    expect(mockedGenerateJSON).toHaveBeenCalledWith(
       expect.stringContaining("We are looking for a Senior Backend Engineer"),
       "jobs.manualExtract",
       expect.any(String),
@@ -114,5 +119,18 @@ describe("manualJobExtractService", () => {
           "We are looking for a Senior Backend Engineer with TypeScript and PostgreSQL.",
       }),
     ).rejects.toThrow(ManualJobExtractValidationError);
+  });
+
+  it("throws ManualJobExtractValidationError when generateJSON returns null or an array", async () => {
+    mockedGenerateJSON.mockResolvedValueOnce(null as never);
+
+    await expect(
+      extractManualJobDetails({
+        fullDescription:
+          "We are looking for a Senior Backend Engineer with TypeScript and PostgreSQL.",
+      }),
+    ).rejects.toThrow(ManualJobExtractValidationError);
+
+    expect(mockedCanonicalizeJobFacts).not.toHaveBeenCalled();
   });
 });

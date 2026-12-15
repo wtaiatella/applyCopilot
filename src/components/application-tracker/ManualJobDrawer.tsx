@@ -108,6 +108,7 @@ export default function ManualJobDrawer({
     }
 
     let cancelled = false;
+    const targetJobId = jobId;
 
     async function loadJob() {
       if (cancelled) return;
@@ -117,7 +118,7 @@ export default function ManualJobDrawer({
       setSaveResult(null);
 
       try {
-        const res = await fetch(`/api/jobs/${jobId}`);
+        const res = await fetch(`/api/jobs/${encodeURIComponent(targetJobId)}`);
         const data = await res.json().catch(() => null);
         if (!res.ok) {
           if (!cancelled) {
@@ -360,7 +361,7 @@ export default function ManualJobDrawer({
     setSaving(true);
     try {
       const endpoint = activeJobId
-        ? `/api/jobs/manual/${activeJobId}`
+        ? `/api/jobs/manual/${encodeURIComponent(activeJobId)}`
         : "/api/jobs/manual";
       const method = activeJobId ? "PATCH" : "POST";
 

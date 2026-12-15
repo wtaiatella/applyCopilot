@@ -25,6 +25,7 @@ function ApplicationTrackerContent() {
   const view: ViewMode =
     searchParams.get("view") === "board" ? "board" : "list";
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [editingJobId, setEditingJobId] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
 
   const setView = (next: ViewMode) => {
@@ -43,7 +44,10 @@ function ApplicationTrackerContent() {
           <Button
             type="primary"
             icon={<Plus size={14} />}
-            onClick={() => setDrawerOpen(true)}
+            onClick={() => {
+              setEditingJobId(null);
+              setDrawerOpen(true);
+            }}
           >
             Add Manual Job
           </Button>
@@ -65,12 +69,22 @@ function ApplicationTrackerContent() {
       {view === "board" ? (
         <KanbanBoard />
       ) : (
-        <TrackerListView refreshKey={refreshKey} />
+        <TrackerListView
+          refreshKey={refreshKey}
+          onEditManualJob={(jobId) => {
+            setEditingJobId(jobId);
+            setDrawerOpen(true);
+          }}
+        />
       )}
 
       <ManualJobDrawer
         open={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
+        jobId={editingJobId}
+        onClose={() => {
+          setDrawerOpen(false);
+          setEditingJobId(null);
+        }}
         onSaved={() => setRefreshKey((k) => k + 1)}
       />
     </div>

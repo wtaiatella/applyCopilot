@@ -294,4 +294,97 @@ describe("ManualJobDrawer", () => {
       "Seeking a Staff Platform Engineer experienced in TypeScript and PostgreSQL.",
     );
   });
+
+  it("prefills form from GET /api/jobs/[id] in edit mode and submits PATCH without closing drawer", async () => {
+    const onClose = jest.fn();
+    const onSaved = jest.fn();
+
+    global.fetch = jest
+      .fn()
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          id: "manual-job-99",
+          portalId: "manual",
+          title: "Lead Platform Engineer",
+          company: "Orbital Labs",
+          url: "https://orbital.example/jobs/99",
+          location: ["Remote"],
+          fullDescription: "Existing manual job description.",
+          jobFacts: {
+            mustHave: ["TypeScript", "Kubernetes"],
+            niceToHave: [],
+            softSkills: [],
+            seniority: "lead",
+            yearsExperienceMin: 7,
+            employmentType: "full-time",
+            workMode: "remote",
+            isWorldwide: true,
+            requiresUsWorkAuth: false,
+            providesRelocationVisa: false,
+            location: "Remote",
+            salaryMin: 150000,
+            salaryMax: 190000,
+            currency: "USD",
+            salaryPeriod: "YEARLY",
+          },
+          isOwner: true,
+        }),
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          jobId: "manual-job-99",
+          favorite: true,
+          matchScore: 93,
+          disqualified: false,
+          disqualifyReason: null,
+        }),
+      });
+
+    render(
+      <ManualJobDrawer
+        open={true}
+        jobId="manual-job-99"
+        onClose={onClose}
+        onSaved={onSaved}
+      />,
+    );
+
+    expect(screen.getByText("Edit Manual Job")).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getByLabelText("Job Title")).toHaveValue(
+        "Lead Platform Engineer",
+      );
+    });
+    expect(screen.getByLabelText("Company")).toHaveValue("Orbital Labs");
+    expect(screen.getByLabelText("Job Posting URL (optional)")).toHaveValue(
+      "https://orbital.example/jobs/99",
+    );
+
+    fireEvent.change(screen.getByLabelText("Job Title"), {
+      target: { value: "Principal Platform Engineer" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(screen.getAllByText("93% Match").length).toBeGreaterThan(0);
+    });
+
+    expect(global.fetch).toHaveBeenNthCalledWith(1, "/api/jobs/manual-job-99");
+    expect(global.fetch).toHaveBeenNthCalledWith(
+      2,
+      "/api/jobs/manual/manual-job-99",
+      expect.objectContaining({ method: "PATCH" }),
+    );
+    expect(onSaved).toHaveBeenCalledWith({
+      jobId: "manual-job-99",
+      favorite: true,
+      matchScore: 93,
+      disqualified: false,
+      disqualifyReason: null,
+    });
+    expect(onClose).not.toHaveBeenCalled();
+  });
 });

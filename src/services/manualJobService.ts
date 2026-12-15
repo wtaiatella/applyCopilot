@@ -23,6 +23,20 @@ export class ManualJobProfileNotFoundError extends Error {
   }
 }
 
+export class ManualJobNotFoundError extends Error {
+  constructor(message = "Manual job listing not found") {
+    super(message);
+    this.name = "ManualJobNotFoundError";
+  }
+}
+
+export class ManualJobForbiddenError extends Error {
+  constructor(message = "You do not have permission to edit this job") {
+    super(message);
+    this.name = "ManualJobForbiddenError";
+  }
+}
+
 export const EMPTY_JOB_FACTS: JobFacts = {
   mustHave: [],
   niceToHave: [],
@@ -313,6 +327,69 @@ export async function createManualJob(
     jobId,
     hasUrl: Boolean(input.url),
     hasJobFacts: Boolean(input.jobFacts),
+    matchScore: scoreResult.matchScore,
+  });
+
+  return {
+    jobId,
+    favorite: true,
+    matchScore: scoreResult.matchScore,
+    disqualified: scoreResult.disqualified,
+    disqualifyReason: scoreResult.disqualifyReason,
+  };
+}
+
+/**
+ * Updates an existing manual `JobListing` owned by the authenticated user
+ * (`portalId === "manual"` and `createdByProfileId === profile.id`), refreshes
+ * its `mustHave` embedding, and recalculates the Stage-2 match score.
+ */
+export async function updateManualJob(
+  userId: string,
+  jobId: string,
+  input: ManualJobSaveInput,
+): Promise<ManualJobSaveResponse> {
+  const profile = await loadProfileScoreContext(userId);
+  if (!profile) {
+    throw new ManualJobProfileNotFoundError();
+  }
+
+  const existing = await prisma.jobListing.findUnique({
+    where: { id: jobId },
+    select: {
+      id: true,
+      portalId: true,
+      createdByProfileId: true,
+    },
+  });
+
+  if (!existing) {
+    throw new ManualJobNotFoundError();
+  }
+
+  if (
+    existing.portalId !== "manual" ||
+    existing.createdByProfileId !== profile.id
+  ) {
+    throw new ManualJobForbiddenError();
+  }
+
+  const jobFacts: JobFacts = input.jobFacts ?? EMPTY_JOB_FACTS;
+  const columns = buildJobListingColumnsFromInput(input, jobFacts);
+
+  await prisma.jobListing.update({
+    where: { id: jobId },
+    data: columns,
+  });
+
+  await syncManualJobEmbedding(userId, jobId, jobFacts.mustHave);
+
+  const scoreResult = await computeSingleJobMatchScore(profile, jobFacts);
+
+  logger.info("manual_job_updated", {
+    userId,
+    profileId: profile.id,
+    jobId,
     matchScore: scoreResult.matchScore,
   });
 

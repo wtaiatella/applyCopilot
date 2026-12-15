@@ -8,9 +8,9 @@ interface Params {
 }
 
 /**
- * GET /api/jobs/[id] — fetch one job listing (read-only glue for the CV Composer's
- * Job Description tab, T020). Job listings are shared/global (scraped, no per-user
- * ownership column), so only an authenticated session is required.
+ * GET /api/jobs/[id] — fetch one job listing (used by CV Composer's Job Description tab
+ * and ManualJobDrawer edit mode). Private manual jobs (`portalId === "manual"`) are
+ * restricted to their creator (`createdByProfileId === profile.id`, returning `403` otherwise).
  */
 export async function GET(_req: Request, props: Params) {
   try {
@@ -21,18 +21,36 @@ export async function GET(_req: Request, props: Params) {
 
     const { id } = await props.params;
 
-    const job = await prisma.jobListing.findUnique({
-      where: { id },
-      select: {
-        id: true,
-        title: true,
-        company: true,
-        location: true,
-        url: true,
-        fullDescription: true,
-        isFullDescriptionFetched: true,
-      },
-    });
+    const [job, profile] = await Promise.all([
+      prisma.jobListing.findUnique({
+        where: { id },
+        select: {
+          id: true,
+          portalId: true,
+          createdByProfileId: true,
+          title: true,
+          company: true,
+          location: true,
+          url: true,
+          fullDescription: true,
+          isFullDescriptionFetched: true,
+          jobFacts: true,
+          locationType: true,
+          countries: true,
+          jobType: true,
+          experienceLevel: true,
+          postedAt: true,
+          salaryMin: true,
+          salaryMax: true,
+          currency: true,
+          salaryPeriod: true,
+        },
+      }),
+      prisma.userProfile.findUnique({
+        where: { userId: session.user.id },
+        select: { id: true },
+      }),
+    ]);
 
     if (!job) {
       return NextResponse.json(
@@ -41,7 +59,19 @@ export async function GET(_req: Request, props: Params) {
       );
     }
 
-    return NextResponse.json(job);
+    const isOwner =
+      job.portalId === "manual" &&
+      Boolean(profile?.id) &&
+      job.createdByProfileId === profile?.id;
+
+    if (job.portalId === "manual" && !isOwner) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
+    return NextResponse.json({
+      ...job,
+      isOwner,
+    });
   } catch (error) {
     logger.error("Failed to fetch job listing", { error });
     return NextResponse.json(

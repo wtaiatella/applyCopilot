@@ -67,12 +67,23 @@ export interface TrackerListRow {
 export interface ManualJobDTO {
   id: string;
   portalId: string;
+  createdByProfileId?: string | null;
   title: string;
   company: string;
   url: string | null;
   location: string[];
   fullDescription: string | null;
+  isFullDescriptionFetched?: boolean;
   jobFacts: JobFacts | null;
+  locationType?: string | null;
+  countries?: string[];
+  jobType?: string | null;
+  experienceLevel?: string | null;
+  postedAt?: string | null;
+  salaryMin?: number | null;
+  salaryMax?: number | null;
+  currency?: string | null;
+  salaryPeriod?: string | null;
   isOwner?: boolean;
 }
 

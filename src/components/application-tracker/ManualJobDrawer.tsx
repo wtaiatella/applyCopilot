@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   Alert,
   Button,
@@ -12,11 +12,12 @@ import {
   Row,
   Select,
   Space,
+  Spin,
   Switch,
 } from "antd";
 import MatchBadge from "@/components/jobs/MatchBadge";
 import type { JobFacts } from "@/lib/validation/jobFactsSchema";
-import type { ManualJobSaveResponse } from "@/types/application";
+import type { ManualJobDTO, ManualJobSaveResponse } from "@/types/application";
 
 export interface ManualJobDrawerProps {
   open: boolean;
@@ -92,6 +93,7 @@ export default function ManualJobDrawer({
   const [createdJobId, setCreatedJobId] = useState<string | null>(null);
   const activeJobId = jobId ?? createdJobId;
   const [saving, setSaving] = useState(false);
+  const [loadingJob, setLoadingJob] = useState(false);
   const [scraping, setScraping] = useState(false);
   const [extracting, setExtracting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -99,6 +101,85 @@ export default function ManualJobDrawer({
   const [saveResult, setSaveResult] = useState<ManualJobSaveResponse | null>(
     null,
   );
+
+  useEffect(() => {
+    if (!open || !jobId) {
+      return;
+    }
+
+    let cancelled = false;
+
+    async function loadJob() {
+      if (cancelled) return;
+      setLoadingJob(true);
+      setErrorMessage(null);
+      setScrapeWarning(null);
+      setSaveResult(null);
+
+      try {
+        const res = await fetch(`/api/jobs/${jobId}`);
+        const data = await res.json().catch(() => null);
+        if (!res.ok) {
+          if (!cancelled) {
+            setErrorMessage(
+              data?.error || "Failed to load manual job details.",
+            );
+          }
+          return;
+        }
+
+        if (cancelled || !data) return;
+        const job = data as ManualJobDTO;
+        const facts = job.jobFacts;
+        form.setFieldsValue({
+          title: job.title,
+          company: job.company,
+          url: job.url ?? "",
+          location: job.location ?? [],
+          fullDescription: job.fullDescription ?? "",
+          mustHave: facts?.mustHave ?? [],
+          niceToHave: facts?.niceToHave ?? [],
+          softSkills: facts?.softSkills ?? [],
+          seniority:
+            facts?.seniority ??
+            (job.experienceLevel as JobFacts["seniority"]) ??
+            undefined,
+          yearsExperienceMin: facts?.yearsExperienceMin ?? null,
+          employmentType:
+            facts?.employmentType ??
+            (job.jobType as JobFacts["employmentType"]) ??
+            undefined,
+          workMode:
+            facts?.workMode ??
+            (job.locationType as JobFacts["workMode"]) ??
+            undefined,
+          isWorldwide: Boolean(facts?.isWorldwide),
+          requiresUsWorkAuth: Boolean(facts?.requiresUsWorkAuth),
+          providesRelocationVisa: Boolean(facts?.providesRelocationVisa),
+          salaryMin: facts?.salaryMin ?? job.salaryMin ?? null,
+          salaryMax: facts?.salaryMax ?? job.salaryMax ?? null,
+          currency: facts?.currency ?? job.currency ?? undefined,
+          salaryPeriod:
+            facts?.salaryPeriod ??
+            (job.salaryPeriod as JobFacts["salaryPeriod"]) ??
+            undefined,
+        });
+      } catch {
+        if (!cancelled) {
+          setErrorMessage("Failed to load manual job details.");
+        }
+      } finally {
+        if (!cancelled) {
+          setLoadingJob(false);
+        }
+      }
+    }
+
+    void Promise.resolve().then(loadJob);
+    return () => {
+      cancelled = true;
+    };
+  }, [open, jobId, form]);
 
   const handleClose = () => {
     setCreatedJobId(null);
@@ -343,7 +424,7 @@ export default function ManualJobDrawer({
             <Button
               type="primary"
               loading={saving}
-              disabled={scraping || extracting}
+              disabled={loadingJob || scraping || extracting}
               onClick={handleSave}
             >
               Save
@@ -352,286 +433,288 @@ export default function ManualJobDrawer({
         </div>
       }
     >
-      <div className="space-y-4">
-        {errorMessage && (
-          <Alert
-            type="error"
-            title={errorMessage}
-            showIcon
-            closable
-            onClose={() => setErrorMessage(null)}
-          />
-        )}
+      <Spin spinning={loadingJob}>
+        <div className="space-y-4">
+          {errorMessage && (
+            <Alert
+              type="error"
+              title={errorMessage}
+              showIcon
+              closable
+              onClose={() => setErrorMessage(null)}
+            />
+          )}
 
-        {scrapeWarning && (
-          <Alert
-            type="warning"
-            title={scrapeWarning}
-            showIcon
-            closable
-            onClose={() => setScrapeWarning(null)}
-          />
-        )}
+          {scrapeWarning && (
+            <Alert
+              type="warning"
+              title={scrapeWarning}
+              showIcon
+              closable
+              onClose={() => setScrapeWarning(null)}
+            />
+          )}
 
-        {saveResult && (
-          <Alert
-            type="success"
-            showIcon
-            title="Job saved to Application Tracker"
-          />
-        )}
+          {saveResult && (
+            <Alert
+              type="success"
+              showIcon
+              title="Job saved to Application Tracker"
+            />
+          )}
 
-        <Form<ManualJobFormValues>
-          form={form}
-          layout="vertical"
-          initialValues={{
-            location: [],
-            mustHave: [],
-            niceToHave: [],
-            softSkills: [],
-            isWorldwide: false,
-            requiresUsWorkAuth: false,
-            providesRelocationVisa: false,
-          }}
-        >
-          <div className="flex items-start gap-2">
-            <Form.Item
-              name="url"
-              label="Job Posting URL (optional)"
-              className="flex-1"
-              rules={[
-                {
-                  validator: async (_, value: string | undefined) => {
-                    const trimmed = value?.trim();
-                    if (!trimmed) return;
-                    if (!/^https?:\/\//i.test(trimmed)) {
-                      throw new Error("URL must use http:// or https://");
-                    }
-                    try {
-                      new URL(trimmed);
-                    } catch {
-                      throw new Error("Please enter a valid URL");
-                    }
+          <Form<ManualJobFormValues>
+            form={form}
+            layout="vertical"
+            initialValues={{
+              location: [],
+              mustHave: [],
+              niceToHave: [],
+              softSkills: [],
+              isWorldwide: false,
+              requiresUsWorkAuth: false,
+              providesRelocationVisa: false,
+            }}
+          >
+            <div className="flex items-start gap-2">
+              <Form.Item
+                name="url"
+                label="Job Posting URL (optional)"
+                className="flex-1"
+                rules={[
+                  {
+                    validator: async (_, value: string | undefined) => {
+                      const trimmed = value?.trim();
+                      if (!trimmed) return;
+                      if (!/^https?:\/\//i.test(trimmed)) {
+                        throw new Error("URL must use http:// or https://");
+                      }
+                      try {
+                        new URL(trimmed);
+                      } catch {
+                        throw new Error("Please enter a valid URL");
+                      }
+                    },
                   },
-                },
-              ]}
-            >
-              <Input placeholder="https://company.com/careers/job-123" />
+                ]}
+              >
+                <Input placeholder="https://company.com/careers/job-123" />
+              </Form.Item>
+              <Form.Item label=" ">
+                <Button
+                  onClick={handleScrapeUrl}
+                  loading={scraping}
+                  disabled={saving || extracting}
+                >
+                  Extract from URL
+                </Button>
+              </Form.Item>
+            </div>
+
+            <Row gutter={12}>
+              <Col span={12}>
+                <Form.Item
+                  name="title"
+                  label="Job Title"
+                  rules={[
+                    {
+                      required: true,
+                      whitespace: true,
+                      message: "Job title is required",
+                    },
+                  ]}
+                >
+                  <Input placeholder="Senior Backend Engineer" />
+                </Form.Item>
+              </Col>
+              <Col span={12}>
+                <Form.Item
+                  name="company"
+                  label="Company"
+                  rules={[
+                    {
+                      required: true,
+                      whitespace: true,
+                      message: "Company is required",
+                    },
+                  ]}
+                >
+                  <Input placeholder="Acme Corp" />
+                </Form.Item>
+              </Col>
+            </Row>
+
+            <Form.Item name="location" label="Location">
+              <Select
+                mode="tags"
+                tokenSeparators={[","]}
+                placeholder="Remote, New York, Berlin..."
+              />
             </Form.Item>
-            <Form.Item label=" ">
+
+            <Form.Item name="fullDescription" label="Full Job Description">
+              <Input.TextArea
+                rows={5}
+                placeholder="Paste the job description here..."
+              />
+            </Form.Item>
+
+            <div className="mb-4 flex justify-end">
               <Button
-                onClick={handleScrapeUrl}
-                loading={scraping}
-                disabled={saving || extracting}
+                onClick={handleAnalyzeWithAI}
+                loading={extracting}
+                disabled={saving || scraping}
               >
-                Extract from URL
+                Analyze with AI
               </Button>
+            </div>
+
+            <Form.Item name="mustHave" label="Must-Have Skills">
+              <Select
+                mode="tags"
+                tokenSeparators={[","]}
+                placeholder="TypeScript, PostgreSQL, React..."
+              />
             </Form.Item>
-          </div>
 
-          <Row gutter={12}>
-            <Col span={12}>
-              <Form.Item
-                name="title"
-                label="Job Title"
-                rules={[
-                  {
-                    required: true,
-                    whitespace: true,
-                    message: "Job title is required",
-                  },
-                ]}
-              >
-                <Input placeholder="Senior Backend Engineer" />
-              </Form.Item>
-            </Col>
-            <Col span={12}>
-              <Form.Item
-                name="company"
-                label="Company"
-                rules={[
-                  {
-                    required: true,
-                    whitespace: true,
-                    message: "Company is required",
-                  },
-                ]}
-              >
-                <Input placeholder="Acme Corp" />
-              </Form.Item>
-            </Col>
-          </Row>
+            <Row gutter={12}>
+              <Col span={12}>
+                <Form.Item name="niceToHave" label="Nice-to-Have Skills">
+                  <Select
+                    mode="tags"
+                    tokenSeparators={[","]}
+                    placeholder="Docker, GraphQL..."
+                  />
+                </Form.Item>
+              </Col>
+              <Col span={12}>
+                <Form.Item name="softSkills" label="Soft Skills">
+                  <Select
+                    mode="tags"
+                    tokenSeparators={[","]}
+                    placeholder="Leadership, Communication..."
+                  />
+                </Form.Item>
+              </Col>
+            </Row>
 
-          <Form.Item name="location" label="Location">
-            <Select
-              mode="tags"
-              tokenSeparators={[","]}
-              placeholder="Remote, New York, Berlin..."
-            />
-          </Form.Item>
+            <Row gutter={12}>
+              <Col span={8}>
+                <Form.Item name="seniority" label="Seniority">
+                  <Select
+                    allowClear
+                    placeholder="Select..."
+                    options={[
+                      { label: "Junior", value: "junior" },
+                      { label: "Mid", value: "mid" },
+                      { label: "Senior", value: "senior" },
+                      { label: "Lead", value: "lead" },
+                      { label: "Principal", value: "principal" },
+                    ]}
+                  />
+                </Form.Item>
+              </Col>
+              <Col span={8}>
+                <Form.Item name="workMode" label="Work Mode">
+                  <Select
+                    allowClear
+                    placeholder="Select..."
+                    options={[
+                      { label: "Remote", value: "remote" },
+                      { label: "Hybrid", value: "hybrid" },
+                      { label: "Onsite", value: "onsite" },
+                    ]}
+                  />
+                </Form.Item>
+              </Col>
+              <Col span={8}>
+                <Form.Item name="employmentType" label="Employment Type">
+                  <Select
+                    allowClear
+                    placeholder="Select..."
+                    options={[
+                      { label: "Permanent", value: "permanent" },
+                      { label: "Contract", value: "contract" },
+                      { label: "Freelance", value: "freelance" },
+                    ]}
+                  />
+                </Form.Item>
+              </Col>
+            </Row>
 
-          <Form.Item name="fullDescription" label="Full Job Description">
-            <Input.TextArea
-              rows={5}
-              placeholder="Paste the job description here..."
-            />
-          </Form.Item>
+            <Row gutter={12}>
+              <Col span={6}>
+                <Form.Item name="yearsExperienceMin" label="Min Years Exp">
+                  <InputNumber
+                    min={0}
+                    max={50}
+                    precision={0}
+                    className="w-full"
+                  />
+                </Form.Item>
+              </Col>
+              <Col span={6}>
+                <Form.Item name="salaryMin" label="Salary Min">
+                  <InputNumber min={0} max={10000000} className="w-full" />
+                </Form.Item>
+              </Col>
+              <Col span={6}>
+                <Form.Item name="salaryMax" label="Salary Max">
+                  <InputNumber min={0} max={10000000} className="w-full" />
+                </Form.Item>
+              </Col>
+              <Col span={6}>
+                <Form.Item name="currency" label="Currency">
+                  <Input maxLength={3} placeholder="USD" />
+                </Form.Item>
+              </Col>
+            </Row>
 
-          <div className="mb-4 flex justify-end">
-            <Button
-              onClick={handleAnalyzeWithAI}
-              loading={extracting}
-              disabled={saving || scraping}
-            >
-              Analyze with AI
-            </Button>
-          </div>
-
-          <Form.Item name="mustHave" label="Must-Have Skills">
-            <Select
-              mode="tags"
-              tokenSeparators={[","]}
-              placeholder="TypeScript, PostgreSQL, React..."
-            />
-          </Form.Item>
-
-          <Row gutter={12}>
-            <Col span={12}>
-              <Form.Item name="niceToHave" label="Nice-to-Have Skills">
-                <Select
-                  mode="tags"
-                  tokenSeparators={[","]}
-                  placeholder="Docker, GraphQL..."
-                />
-              </Form.Item>
-            </Col>
-            <Col span={12}>
-              <Form.Item name="softSkills" label="Soft Skills">
-                <Select
-                  mode="tags"
-                  tokenSeparators={[","]}
-                  placeholder="Leadership, Communication..."
-                />
-              </Form.Item>
-            </Col>
-          </Row>
-
-          <Row gutter={12}>
-            <Col span={8}>
-              <Form.Item name="seniority" label="Seniority">
-                <Select
-                  allowClear
-                  placeholder="Select..."
-                  options={[
-                    { label: "Junior", value: "junior" },
-                    { label: "Mid", value: "mid" },
-                    { label: "Senior", value: "senior" },
-                    { label: "Lead", value: "lead" },
-                    { label: "Principal", value: "principal" },
-                  ]}
-                />
-              </Form.Item>
-            </Col>
-            <Col span={8}>
-              <Form.Item name="workMode" label="Work Mode">
-                <Select
-                  allowClear
-                  placeholder="Select..."
-                  options={[
-                    { label: "Remote", value: "remote" },
-                    { label: "Hybrid", value: "hybrid" },
-                    { label: "Onsite", value: "onsite" },
-                  ]}
-                />
-              </Form.Item>
-            </Col>
-            <Col span={8}>
-              <Form.Item name="employmentType" label="Employment Type">
-                <Select
-                  allowClear
-                  placeholder="Select..."
-                  options={[
-                    { label: "Permanent", value: "permanent" },
-                    { label: "Contract", value: "contract" },
-                    { label: "Freelance", value: "freelance" },
-                  ]}
-                />
-              </Form.Item>
-            </Col>
-          </Row>
-
-          <Row gutter={12}>
-            <Col span={6}>
-              <Form.Item name="yearsExperienceMin" label="Min Years Exp">
-                <InputNumber
-                  min={0}
-                  max={50}
-                  precision={0}
-                  className="w-full"
-                />
-              </Form.Item>
-            </Col>
-            <Col span={6}>
-              <Form.Item name="salaryMin" label="Salary Min">
-                <InputNumber min={0} max={10000000} className="w-full" />
-              </Form.Item>
-            </Col>
-            <Col span={6}>
-              <Form.Item name="salaryMax" label="Salary Max">
-                <InputNumber min={0} max={10000000} className="w-full" />
-              </Form.Item>
-            </Col>
-            <Col span={6}>
-              <Form.Item name="currency" label="Currency">
-                <Input maxLength={3} placeholder="USD" />
-              </Form.Item>
-            </Col>
-          </Row>
-
-          <Row gutter={12}>
-            <Col span={8}>
-              <Form.Item name="salaryPeriod" label="Salary Period">
-                <Select
-                  allowClear
-                  placeholder="Select..."
-                  options={[
-                    { label: "Yearly", value: "YEARLY" },
-                    { label: "Monthly", value: "MONTHLY" },
-                    { label: "Hourly", value: "HOURLY" },
-                  ]}
-                />
-              </Form.Item>
-            </Col>
-            <Col span={5}>
-              <Form.Item
-                name="isWorldwide"
-                label="Worldwide"
-                valuePropName="checked"
-              >
-                <Switch />
-              </Form.Item>
-            </Col>
-            <Col span={6}>
-              <Form.Item
-                name="requiresUsWorkAuth"
-                label="US Auth Req."
-                valuePropName="checked"
-              >
-                <Switch />
-              </Form.Item>
-            </Col>
-            <Col span={5}>
-              <Form.Item
-                name="providesRelocationVisa"
-                label="Visa/Reloc."
-                valuePropName="checked"
-              >
-                <Switch />
-              </Form.Item>
-            </Col>
-          </Row>
-        </Form>
-      </div>
+            <Row gutter={12}>
+              <Col span={8}>
+                <Form.Item name="salaryPeriod" label="Salary Period">
+                  <Select
+                    allowClear
+                    placeholder="Select..."
+                    options={[
+                      { label: "Yearly", value: "YEARLY" },
+                      { label: "Monthly", value: "MONTHLY" },
+                      { label: "Hourly", value: "HOURLY" },
+                    ]}
+                  />
+                </Form.Item>
+              </Col>
+              <Col span={5}>
+                <Form.Item
+                  name="isWorldwide"
+                  label="Worldwide"
+                  valuePropName="checked"
+                >
+                  <Switch />
+                </Form.Item>
+              </Col>
+              <Col span={6}>
+                <Form.Item
+                  name="requiresUsWorkAuth"
+                  label="US Auth Req."
+                  valuePropName="checked"
+                >
+                  <Switch />
+                </Form.Item>
+              </Col>
+              <Col span={5}>
+                <Form.Item
+                  name="providesRelocationVisa"
+                  label="Visa/Reloc."
+                  valuePropName="checked"
+                >
+                  <Switch />
+                </Form.Item>
+              </Col>
+            </Row>
+          </Form>
+        </div>
+      </Spin>
     </Drawer>
   );
 }

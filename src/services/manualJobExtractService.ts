@@ -72,10 +72,11 @@ Return ONLY a raw JSON object with exactly these top-level properties (no markdo
   }
 }
 
-Vocabulary normalization rules:
+Vocabulary normalization rules (apply to "mustHave", "niceToHave", and "softSkills"):
 1. Use canonical, widely-recognized names for technologies (e.g. "JavaScript" not "JS"; "PostgreSQL" not "Postgres"; "Node.js" not "NodeJS").
-2. Deduplicate and list one skill per entry (split "React/Redux" into "React", "Redux").
-3. If a field is not mentioned in the description, use null (or [] for array fields). Never guess boolean flags or salary period from silence.`;
+2. Deduplicate and keep every entry short and atomic (1–3 words, ideally <= 40 characters, strictly <= 100 characters) — NEVER output full sentences or verbatim requirement bullets. Distill or split long/compound phrases into separate comparable tags (e.g. "React/Redux" -> "React", "Redux"; "Strong communication with cross-functional teams" -> "Communication", "Cross-functional Collaboration").
+3. For "employmentType", ONLY use "permanent", "contract", "freelance", or null (map full-time/regular roles to "permanent").
+4. If a field is not mentioned in the description, use null (or [] for array fields). Never guess boolean flags or salary period from silence.`;
 }
 
 function buildManualExtractUserPrompt(input: ManualJobExtractInput): string {

@@ -171,8 +171,10 @@ Return ONLY a raw JSON object with exactly these properties (no markdown, no com
 Vocabulary normalization rules (apply to every entry in "mustHave", "niceToHave", and "softSkills"):
 1. Use canonical, widely-recognized names for technologies (e.g. "JavaScript" not "JS" or "Javascript"; "PostgreSQL" not "Postgres" or "postgres"; "Node.js" not "NodeJS" or "node").
 2. Deduplicate — never list the same normalized skill twice across "mustHave"/"niceToHave".
-3. One skill per entry — split combined phrases (e.g. "React/Redux" becomes two entries: "React", "Redux").
-4. Prefer the industry-standard capitalization and spelling used in official documentation/branding.
+3. One short, atomic skill per entry (1–3 words, ideally <= 40 characters, strictly <= 100 characters) — NEVER output full sentences, long clauses, or verbatim requirement bullets.
+4. Distill or split long or compound phrases into separate short, generic, comparable tags (e.g. "React/Redux" -> "React", "Redux"; "Strong written and verbal communication with cross-functional teams" -> "Communication", "Cross-functional Collaboration"; "Experience building scalable REST APIs in Node.js" -> "REST APIs", "Node.js").
+5. Prefer the industry-standard capitalization and spelling used in official documentation/branding.
+6. For "employmentType", ONLY use "permanent", "contract", "freelance", or null (map full-time/regular W-2 roles to "permanent").
 
 Worldwide / US-work-authorization / relocation extraction rules:
 - Set "isWorldwide": true ONLY when the listing explicitly states the role is open to candidates anywhere in the world (e.g. "worldwide", "remote from anywhere", "open to any country"). Otherwise null — do not infer from a generic "remote" mention alone.

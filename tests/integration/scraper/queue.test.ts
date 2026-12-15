@@ -82,7 +82,7 @@ describe("Scraper Queue Manager & Engine Integration", () => {
     return t;
   }
 
-  const deepTasksFor = (url: string) =>
+  const deepTasksFor = (url: string | null) =>
     prisma.scrapeTask.findMany({
       where: { portalId: FIXTURE_PORTAL, type: "DEEP", searchUrl: url },
       orderBy: { createdAt: "asc" },
@@ -274,7 +274,7 @@ describe("Scraper Queue Manager & Engine Integration", () => {
       await makeTask(job.url, "COMPLETED");
 
       await markSweepStart();
-    await enqueueDeepTasks();
+      await enqueueDeepTasks();
 
       const tasks = await deepTasksFor(job.url);
       expect(tasks.filter((t) => t.status === "PENDING")).toHaveLength(1);
@@ -290,7 +290,7 @@ describe("Scraper Queue Manager & Engine Integration", () => {
         await makeTask(job.url, status);
 
         await markSweepStart();
-    await enqueueDeepTasks();
+        await enqueueDeepTasks();
 
         expect(await deepTasksFor(job.url)).toHaveLength(1);
       },
@@ -309,7 +309,7 @@ describe("Scraper Queue Manager & Engine Integration", () => {
       });
 
       await markSweepStart();
-    await enqueueDeepTasks();
+      await enqueueDeepTasks();
 
       expect(await deepTasksFor(open.url)).toHaveLength(1);
     });
@@ -328,7 +328,7 @@ describe("Scraper Queue Manager & Engine Integration", () => {
       });
 
       await markSweepStart();
-    await enqueueDeepTasks();
+      await enqueueDeepTasks();
 
       const [tNew] = await deepTasksFor(newest.url);
       const [tOld] = await deepTasksFor(older.url);
@@ -336,8 +336,12 @@ describe("Scraper Queue Manager & Engine Integration", () => {
       expect(tNew).toBeDefined();
       expect(tOld).toBeDefined();
       expect(tUndated).toBeDefined();
-      expect(tNew.createdAt.getTime()).toBeLessThanOrEqual(tOld.createdAt.getTime());
-      expect(tOld.createdAt.getTime()).toBeLessThanOrEqual(tUndated.createdAt.getTime());
+      expect(tNew.createdAt.getTime()).toBeLessThanOrEqual(
+        tOld.createdAt.getTime(),
+      );
+      expect(tOld.createdAt.getTime()).toBeLessThanOrEqual(
+        tUndated.createdAt.getTime(),
+      );
     });
   });
 

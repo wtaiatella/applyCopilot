@@ -53,7 +53,7 @@ interface ScoredJob {
   title: string;
   company: string;
   location: string[];
-  url: string;
+  url: string | null;
   postedAt: Date | null;
   createdAt: Date;
   classificationStatus: string;

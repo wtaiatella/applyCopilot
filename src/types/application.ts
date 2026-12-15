@@ -2,6 +2,8 @@
 // Plain DTOs — never raw Prisma model instances — matching CVSnapshotData's
 // service-boundary convention (see spectech.md "Boundaries & coupling").
 
+import type { JobFacts } from "@/lib/validation/jobFactsSchema";
+
 export type ApplicationStage =
   | "APPLIED"
   | "SCREENING"
@@ -59,4 +61,25 @@ export interface TrackerListRow {
   deepAnalysisDone: boolean;
   cvStatus: "not_started" | "draft" | "applied";
   applicationStage: ApplicationStage | null;
+  isManual?: boolean;
+}
+
+export interface ManualJobDTO {
+  id: string;
+  portalId: string;
+  title: string;
+  company: string;
+  url: string | null;
+  location: string[];
+  fullDescription: string | null;
+  jobFacts: JobFacts | null;
+  isOwner?: boolean;
+}
+
+export interface ManualJobSaveResponse {
+  jobId: string;
+  favorite: boolean;
+  matchScore: number | null;
+  disqualified: boolean;
+  disqualifyReason: string | null;
 }

@@ -9,7 +9,7 @@ export interface JobSimilarityResult {
   title: string;
   company: string;
   location: string[];
-  url: string;
+  url: string | null;
   postedAt: Date | null;
   createdAt: Date;
   classificationStatus: string;
@@ -122,6 +122,7 @@ export async function getJobsWithSimilarity(
         ${similaritySelect}
       FROM "JobListing"
       WHERE "classificationStatus" = 'COMPLETED'
+        AND "portalId" != 'manual'
         AND (${daysParam} IS NULL OR COALESCE("postedAt", "createdAt") >= NOW() - ${daysParam} * INTERVAL '1 day')${visibilityClause}
       ORDER BY COALESCE("postedAt", "createdAt") DESC, id ASC
       LIMIT ${limitParam};

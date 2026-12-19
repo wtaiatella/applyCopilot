@@ -296,9 +296,11 @@ export async function generateJSON<T>(
   options?: GenerateJSONOptions,
 ): Promise<T> {
   const routeId = normalizeToRouteId(routeOrCap);
+  const jsonRule =
+    "Return ONLY strictly valid RFC 8259 JSON. Do not include markdown wraps, // or /* */ comments, trailing commas, or extra commentary.";
   const jsonSystemPrompt = systemPrompt
-    ? `${systemPrompt}\nReturn ONLY valid JSON. Do not include markdown wraps or extra commentary.`
-    : "Return ONLY valid JSON. Do not include markdown wraps or extra commentary.";
+    ? `${systemPrompt}\n${jsonRule}`
+    : jsonRule;
 
   const responseText = await callLiteLLM(
     routeId,

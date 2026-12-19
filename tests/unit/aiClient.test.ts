@@ -222,7 +222,7 @@ describe("aiClient (LiteLLM Gateway)", () => {
           {
             role: "system",
             content:
-              "System prompt.\nReturn ONLY valid JSON. Do not include markdown wraps or extra commentary.",
+              "System prompt.\nReturn ONLY strictly valid RFC 8259 JSON. Do not include markdown wraps, // or /* */ comments, trailing commas, or extra commentary.",
           },
           { role: "user", content: "extract profile" },
         ],

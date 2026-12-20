@@ -370,11 +370,6 @@ describe("External Job Import Deduplication & Isolation (APC-59, T021)", () => {
     userIds.length = 0;
   });
 
-  afterAll(async () => {
-    await prisma.$disconnect();
-    await pool.end();
-  });
-
   async function createTestUser(prefix: string) {
     const user = await prisma.user.create({
       data: {
@@ -833,6 +828,239 @@ describe("External Job Import Deduplication & Isolation (APC-59, T021)", () => {
       status: "duplicate",
       existingJobId: existing.id,
       existingOrigin: "SCRAPED",
+    });
+  });
+});
+
+describe("Portal JSON Upload Flow (APC-59, T024)", () => {
+  const userIds: string[] = [];
+  const jobIds: string[] = [];
+
+  beforeAll(() => {
+    assertSafeTestDb();
+  });
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    jest.clearAllMocks();
+    await safeCleanup(
+      "external-job-import.test.ts portal upload afterEach",
+      async () => {
+        if (userIds.length > 0) {
+          await prisma.user.deleteMany({ where: { id: { in: userIds } } });
+        }
+        if (jobIds.length > 0) {
+          await prisma.jobListing.deleteMany({ where: { id: { in: jobIds } } });
+        }
+      },
+    );
+    jobIds.length = 0;
+    userIds.length = 0;
+  });
+
+  afterAll(async () => {
+    await prisma.$disconnect();
+    await pool.end();
+  });
+
+  async function createTestUser(prefix: string, withProfile = true) {
+    const user = await prisma.user.create({
+      data: {
+        email: makeTestEmail(prefix),
+        password: "hashedpassword123",
+        ...(withProfile
+          ? {
+              profile: {
+                create: {
+                  firstName: "Portal",
+                  lastName: "Uploader",
+                },
+              },
+            }
+          : {}),
+      },
+      include: { profile: true },
+    });
+    userIds.push(user.id);
+    return user;
+  }
+
+  it("processes session-authenticated portal upload with identical validation, dedup, and queue rules", async () => {
+    const user = await createTestUser("portal-upload-mixed");
+    const profileId = user.profile!.id;
+
+    mockAuth.mockResolvedValue({ user: { id: user.id } });
+
+    const scrapedJob = await prisma.jobListing.create({
+      data: {
+        origin: "SCRAPED",
+        portalId: "remoteok",
+        externalJobId: "rok-777",
+        url: "https://remoteok.com/remote-jobs/777",
+        canonicalUrl: "https://remoteok.com/remote-jobs/777",
+        title: "Existing Scraped Role",
+        company: "RemoteCo",
+        fullDescription: "Existing scraped role description.",
+        isFullDescriptionFetched: true,
+        classificationStatus: "COMPLETED",
+      },
+    });
+    jobIds.push(scrapedJob.id);
+
+    const res = await importJobsRoute(
+      new Request("http://localhost:3100/api/jobs/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          items: [
+            {
+              url: "https://boards.greenhouse.io/acme/jobs/101?utm_source=portal",
+              title: "Staff Platform Engineer",
+              company: "Acme Corp",
+              description:
+                "Design resilient Kubernetes and PostgreSQL services for our platform.",
+              sourcePortal: "Greenhouse",
+              externalJobId: "101",
+            },
+            {
+              url: "https://remoteok.com/remote-jobs/777?ref=newsletter",
+              title: "Duplicate Scraped Role",
+              description:
+                "Should deduplicate against existing SCRAPED listing.",
+            },
+            {
+              url: "javascript:alert(1)",
+              title: "Invalid URL Role",
+              description: "Invalid URL scheme should be rejected cleanly.",
+            },
+          ],
+        }),
+      }),
+    );
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.summary).toEqual({
+      total: 3,
+      imported: 1,
+      duplicate: 1,
+      rejected: 1,
+    });
+    expect(body.results).toHaveLength(3);
+    expect(body.results[0]).toMatchObject({
+      index: 0,
+      status: "imported",
+    });
+    expect(body.results[1]).toMatchObject({
+      index: 1,
+      status: "duplicate",
+      existingJobId: scrapedJob.id,
+      existingOrigin: "SCRAPED",
+    });
+    expect(body.results[2]).toMatchObject({
+      index: 2,
+      status: "rejected",
+    });
+
+    const createdJobId = body.results[0].jobId as string;
+    jobIds.push(createdJobId);
+
+    const persisted = await prisma.jobListing.findUnique({
+      where: { id: createdJobId },
+    });
+    expect(persisted).not.toBeNull();
+    expect(persisted?.origin).toBe("EXTERNAL");
+    expect(persisted?.portalId).toBe("external");
+    expect(persisted?.sourcePortalName).toBe("Greenhouse");
+    expect(persisted?.sourceExternalId).toBe("101");
+    expect(persisted?.createdByProfileId).toBe(profileId);
+    expect(persisted?.classificationStatus).toBe("PENDING");
+    expect(persisted?.isFullDescriptionFetched).toBe(true);
+
+    const favorites = await prisma.jobFavorite.count({
+      where: { jobListingId: createdJobId },
+    });
+    const applications = await prisma.application.count({
+      where: { jobListingId: createdJobId },
+    });
+    expect(favorites).toBe(0);
+    expect(applications).toBe(0);
+  });
+
+  it("handles malformed JSON, invalid batch structure, oversized body, and missing profile under session auth", async () => {
+    const user = await createTestUser("portal-upload-malformed", true);
+    mockAuth.mockResolvedValue({ user: { id: user.id } });
+
+    // 1. Malformed JSON
+    const badJsonRes = await importJobsRoute(
+      new Request("http://localhost:3100/api/jobs/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{ malformed json",
+      }),
+    );
+    expect(badJsonRes.status).toBe(400);
+    expect(await badJsonRes.json()).toEqual({ error: "Invalid JSON" });
+
+    // 2. Missing items array
+    const missingItemsRes = await importJobsRoute(
+      new Request("http://localhost:3100/api/jobs/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jobs: [] }),
+      }),
+    );
+    expect(missingItemsRes.status).toBe(400);
+    const missingItemsBody = await missingItemsRes.json();
+    expect(missingItemsBody.error).toBe("Validation failed");
+
+    // 3. Empty items array
+    const emptyItemsRes = await importJobsRoute(
+      new Request("http://localhost:3100/api/jobs/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: [] }),
+      }),
+    );
+    expect(emptyItemsRes.status).toBe(400);
+
+    // 4. Oversized payload (> 2 MB)
+    const oversizedRes = await importJobsRoute(
+      new Request("http://localhost:3100/api/jobs/import", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Content-Length": String(MAX_IMPORT_BODY_BYTES + 1),
+        },
+        body: JSON.stringify({ items: [] }),
+      }),
+    );
+    expect(oversizedRes.status).toBe(413);
+
+    // 5. Session user without initialized UserProfile
+    const noProfileUser = await createTestUser(
+      "portal-upload-no-profile",
+      false,
+    );
+    mockAuth.mockResolvedValue({ user: { id: noProfileUser.id } });
+
+    const noProfileRes = await importJobsRoute(
+      new Request("http://localhost:3100/api/jobs/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          items: [
+            {
+              url: "https://example.com/jobs/no-profile",
+              description: "Valid description for missing profile test.",
+            },
+          ],
+        }),
+      }),
+    );
+    expect(noProfileRes.status).toBe(400);
+    expect(await noProfileRes.json()).toEqual({
+      error: "Profile not initialized",
     });
   });
 });

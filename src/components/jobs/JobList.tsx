@@ -17,9 +17,11 @@ import {
   RefreshCw,
   SlidersHorizontal,
   Sparkles,
+  Upload,
 } from "lucide-react";
 import JobCard from "./JobCard";
 import JobDetailsPanel from "./JobDetailsPanel";
+import JobImportModal from "./JobImportModal";
 import { useProfileContext } from "@/contexts/ProfileContext";
 import type { SalaryPeriod } from "@/lib/salary/salary";
 import type { MatchBreakdown } from "@/types/matching";
@@ -83,6 +85,7 @@ export default function JobList() {
   const [togglingFavoriteIds, setTogglingFavoriteIds] = useState<
     Record<string, boolean>
   >({});
+  const [importModalOpen, setImportModalOpen] = useState<boolean>(false);
 
   // Filter States
   const [days, setDays] = useState<number | "all">(15);
@@ -496,18 +499,33 @@ export default function JobList() {
           </div>
         </Space>
 
-        <Button
-          type="primary"
-          icon={
-            <RefreshCw size={15} className={loading ? "animate-spin" : ""} />
-          }
-          onClick={fetchJobs}
-          loading={loading}
-          className="bg-blue-600 hover:bg-blue-500 border-0 text-white font-bold h-10 px-5 rounded-xl shadow-lg shadow-blue-950/20"
-        >
-          Update Job List
-        </Button>
+        <Space size="small">
+          <Button
+            icon={<Upload size={15} />}
+            onClick={() => setImportModalOpen(true)}
+            className="bg-zinc-900 hover:bg-zinc-800 border-zinc-700 text-zinc-200 font-semibold h-10 px-4 rounded-xl"
+          >
+            Import Jobs
+          </Button>
+          <Button
+            type="primary"
+            icon={
+              <RefreshCw size={15} className={loading ? "animate-spin" : ""} />
+            }
+            onClick={fetchJobs}
+            loading={loading}
+            className="bg-blue-600 hover:bg-blue-500 border-0 text-white font-bold h-10 px-5 rounded-xl shadow-lg shadow-blue-950/20"
+          >
+            Update Job List
+          </Button>
+        </Space>
       </div>
+
+      <JobImportModal
+        open={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        onImportSuccess={fetchJobs}
+      />
 
       {/* Main Grid: Job Cards left, Details right */}
       <div

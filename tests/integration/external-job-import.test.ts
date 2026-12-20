@@ -13,6 +13,7 @@ import {
   MAX_IMPORT_BODY_BYTES,
   POST as importJobsRoute,
 } from "@/app/api/jobs/import/route";
+import { GET as getJobsRoute } from "@/app/api/jobs/route";
 import { makeTestEmail, safeCleanup } from "./helpers/test-fixtures";
 
 jest.mock("@/lib/auth/auth", () => ({
@@ -858,11 +859,6 @@ describe("Portal JSON Upload Flow (APC-59, T024)", () => {
     userIds.length = 0;
   });
 
-  afterAll(async () => {
-    await prisma.$disconnect();
-    await pool.end();
-  });
-
   async function createTestUser(prefix: string, withProfile = true) {
     const user = await prisma.user.create({
       data: {
@@ -1062,5 +1058,223 @@ describe("Portal JSON Upload Flow (APC-59, T024)", () => {
     expect(await noProfileRes.json()).toEqual({
       error: "Profile not initialized",
     });
+  });
+});
+
+describe("Private EXTERNAL Job Visibility, Origin/Status DTO & No Auto-Favorite (APC-59, T029)", () => {
+  const userIds: string[] = [];
+  const jobIds: string[] = [];
+
+  beforeAll(() => {
+    assertSafeTestDb();
+  });
+
+  afterEach(async () => {
+    jest.clearAllMocks();
+    await safeCleanup(
+      "external-job-import.test.ts T029 afterEach",
+      async () => {
+        if (userIds.length > 0) {
+          await prisma.user.deleteMany({ where: { id: { in: userIds } } });
+        }
+        if (jobIds.length > 0) {
+          await prisma.jobListing.deleteMany({ where: { id: { in: jobIds } } });
+        }
+      },
+    );
+    jobIds.length = 0;
+    userIds.length = 0;
+  });
+
+  async function createTestUser(prefix: string) {
+    const user = await prisma.user.create({
+      data: {
+        email: makeTestEmail(prefix),
+        password: "hashedpassword123",
+        profile: {
+          create: {
+            firstName: "Visibility",
+            lastName: "Tester",
+          },
+        },
+      },
+      include: { profile: true },
+    });
+    userIds.push(user.id);
+    return user;
+  }
+
+  it("returns User A's EXTERNAL jobs (PENDING/COMPLETED/FAILED) to User A only, hides them from User B, and creates zero favorites/applications", async () => {
+    const userA = await createTestUser("ext-vis-a");
+    const userB = await createTestUser("ext-vis-b");
+    const profileAId = userA.profile!.id;
+
+    // 1. User A imports a fresh EXTERNAL job (starts as PENDING)
+    mockAuth.mockResolvedValue({ user: { id: userA.id } });
+    const importRes = await importJobsRoute(
+      new Request("http://localhost:3100/api/jobs/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          items: [
+            {
+              url: "https://www.linkedin.com/jobs/view/998877",
+              title: "Staff Platform Engineer",
+              company: "CloudScale",
+              description:
+                "Building resilient Kubernetes and PostgreSQL platforms at scale.",
+              sourcePortal: "LinkedIn",
+              externalJobId: "998877",
+            },
+          ],
+        }),
+      }),
+    );
+    expect(importRes.status).toBe(200);
+    const importBody = await importRes.json();
+    expect(importBody.summary).toEqual({
+      total: 1,
+      imported: 1,
+      duplicate: 0,
+      rejected: 0,
+    });
+    const pendingJobId = importBody.results[0].jobId as string;
+    jobIds.push(pendingJobId);
+
+    // 2. Create COMPLETED and FAILED EXTERNAL jobs for User A, plus a SCRAPED and a MANUAL job
+    const completedExt = await prisma.jobListing.create({
+      data: {
+        portalId: "external",
+        externalJobId: `ext-completed-${Date.now()}`,
+        origin: "EXTERNAL",
+        sourcePortalName: "Wellfound",
+        sourceExternalId: "wf-1",
+        createdByProfileId: profileAId,
+        title: "Principal Backend Engineer",
+        company: "StartupX",
+        url: "https://wellfound.com/jobs/wf-1",
+        canonicalUrl: "https://wellfound.com/jobs/wf-1",
+        isFullDescriptionFetched: true,
+        fullDescription: "Backend architecture role.",
+        classificationStatus: "COMPLETED",
+      },
+    });
+    const failedExt = await prisma.jobListing.create({
+      data: {
+        portalId: "external",
+        externalJobId: `ext-failed-${Date.now()}`,
+        origin: "EXTERNAL",
+        sourcePortalName: "Indeed",
+        sourceExternalId: "ind-1",
+        createdByProfileId: profileAId,
+        title: "Site Reliability Engineer",
+        company: "OpsCorp",
+        url: "https://www.indeed.com/viewjob?jk=ind-1",
+        canonicalUrl: "https://www.indeed.com/viewjob?jk=ind-1",
+        isFullDescriptionFetched: true,
+        fullDescription: "SRE role.",
+        classificationStatus: "FAILED",
+        classificationError: "LLM gateway timeout",
+      },
+    });
+    const scrapedJob = await prisma.jobListing.create({
+      data: {
+        portalId: "remoteok",
+        externalJobId: `rok-vis-${Date.now()}`,
+        origin: "SCRAPED",
+        title: "Shared Scraped Engineer",
+        company: "RemoteCo",
+        url: "https://remoteok.com/remote-jobs/shared-vis",
+        canonicalUrl: "https://remoteok.com/remote-jobs/shared-vis",
+        isFullDescriptionFetched: true,
+        fullDescription: "Scraped job.",
+        classificationStatus: "COMPLETED",
+      },
+    });
+    const manualJob = await createManualJob(userA.id, {
+      url: "https://example.com/jobs/manual-hidden-from-feed",
+      title: "Private Manual Job",
+      company: "ManualCo",
+      location: ["Remote"],
+      fullDescription: "Manual entry should stay excluded from GET /api/jobs.",
+    });
+    jobIds.push(completedExt.id, failedExt.id, scrapedJob.id, manualJob.jobId);
+
+    // 3. User A calls GET /api/jobs
+    mockAuth.mockResolvedValue({ user: { id: userA.id } });
+    const resA = await getJobsRoute(
+      new Request("http://localhost:3100/api/jobs?days=30&limit=50"),
+    );
+    expect(resA.status).toBe(200);
+    const jobsA = (await resA.json()) as Array<Record<string, unknown>>;
+
+    const byIdA = new Map(jobsA.map((j) => [j.id as string, j]));
+    expect(byIdA.has(pendingJobId)).toBe(true);
+    expect(byIdA.has(completedExt.id)).toBe(true);
+    expect(byIdA.has(failedExt.id)).toBe(true);
+    expect(byIdA.has(scrapedJob.id)).toBe(true);
+    expect(byIdA.has(manualJob.jobId)).toBe(false);
+
+    expect(byIdA.get(pendingJobId)).toMatchObject({
+      origin: "EXTERNAL",
+      sourcePortalName: "LinkedIn",
+      url: "https://www.linkedin.com/jobs/view/998877",
+      classificationStatus: "PENDING",
+      classificationError: null,
+      favorite: false,
+    });
+    expect(byIdA.get(completedExt.id)).toMatchObject({
+      origin: "EXTERNAL",
+      sourcePortalName: "Wellfound",
+      classificationStatus: "COMPLETED",
+      classificationError: null,
+      favorite: false,
+    });
+    expect(byIdA.get(failedExt.id)).toMatchObject({
+      origin: "EXTERNAL",
+      sourcePortalName: "Indeed",
+      classificationStatus: "FAILED",
+      classificationError: "LLM gateway timeout",
+      favorite: false,
+    });
+    expect(byIdA.get(scrapedJob.id)).toMatchObject({
+      origin: "SCRAPED",
+      sourcePortalName: null,
+      classificationStatus: "COMPLETED",
+      classificationError: null,
+    });
+
+    // 4. User B calls GET /api/jobs -> sees SCRAPED, sees ZERO of User A's EXTERNAL jobs
+    mockAuth.mockResolvedValue({ user: { id: userB.id } });
+    const resB = await getJobsRoute(
+      new Request("http://localhost:3100/api/jobs?days=30&limit=50"),
+    );
+    expect(resB.status).toBe(200);
+    const jobsB = (await resB.json()) as Array<Record<string, unknown>>;
+    const idsB = new Set(jobsB.map((j) => j.id as string));
+
+    expect(idsB.has(pendingJobId)).toBe(false);
+    expect(idsB.has(completedExt.id)).toBe(false);
+    expect(idsB.has(failedExt.id)).toBe(false);
+    expect(idsB.has(manualJob.jobId)).toBe(false);
+    expect(idsB.has(scrapedJob.id)).toBe(true);
+
+    // 5. Verify zero JobFavorite or Application rows were auto-created for User A's EXTERNAL jobs
+    const [favoritesCount, applicationsCount] = await Promise.all([
+      prisma.jobFavorite.count({
+        where: {
+          profileId: profileAId,
+          jobListingId: { in: [pendingJobId, completedExt.id, failedExt.id] },
+        },
+      }),
+      prisma.application.count({
+        where: {
+          profileId: profileAId,
+          jobListingId: { in: [pendingJobId, completedExt.id, failedExt.id] },
+        },
+      }),
+    ]);
+    expect(favoritesCount).toBe(0);
+    expect(applicationsCount).toBe(0);
   });
 });

@@ -1,4 +1,5 @@
 import { prisma } from "./prisma";
+import type { JobOrigin } from "@prisma/client";
 import { EMBEDDING_DIMENSION } from "@/lib/ai/vector-service";
 import type { JobFacts } from "@/lib/validation/jobFactsSchema";
 
@@ -6,6 +7,8 @@ export interface JobSimilarityResult {
   id: string;
   portalId: string;
   externalJobId: string;
+  origin: JobOrigin;
+  sourcePortalName: string | null;
   title: string;
   company: string;
   location: string[];
@@ -13,6 +16,7 @@ export interface JobSimilarityResult {
   postedAt: Date | null;
   createdAt: Date;
   classificationStatus: string;
+  classificationError: string | null;
   isFullDescriptionFetched: boolean;
   fullDescription: string | null;
   jobFacts: JobFacts | null;
@@ -93,11 +97,14 @@ export async function getJobsWithSimilarity(
   params.push(days);
   const daysParam = `$${params.length}::int`;
 
+  let originClause = `("origin" = 'SCRAPED' AND "classificationStatus" = 'COMPLETED')`;
   let visibilityClause = "";
   if (profileId) {
     params.push(profileId);
+    const profileParam = `$${params.length}`;
+    originClause = `(("origin" = 'SCRAPED' AND "classificationStatus" = 'COMPLETED') OR ("origin" = 'EXTERNAL' AND "createdByProfileId" = ${profileParam}))`;
     const existsOp = visibility === "hidden" ? "EXISTS" : "NOT EXISTS";
-    visibilityClause = `\n        AND ${existsOp} (SELECT 1 FROM "JobHidden" jh WHERE jh."jobListingId" = "JobListing".id AND jh."profileId" = $${params.length})`;
+    visibilityClause = `\n        AND ${existsOp} (SELECT 1 FROM "JobHidden" jh WHERE jh."jobListingId" = "JobListing".id AND jh."profileId" = ${profileParam})`;
   }
 
   params.push(maxPoolSize);
@@ -109,6 +116,8 @@ export async function getJobsWithSimilarity(
         id,
         "portalId",
         "externalJobId",
+        origin,
+        "sourcePortalName",
         title,
         company,
         location,
@@ -116,13 +125,13 @@ export async function getJobsWithSimilarity(
         "postedAt",
         "createdAt",
         "classificationStatus",
+        "classificationError",
         "isFullDescriptionFetched",
         "fullDescription",
         "jobFacts",
         ${similaritySelect}
       FROM "JobListing"
-      WHERE "classificationStatus" = 'COMPLETED'
-        AND "portalId" != 'manual'
+      WHERE ${originClause}
         AND (${daysParam} IS NULL OR COALESCE("postedAt", "createdAt") >= NOW() - ${daysParam} * INTERVAL '1 day')${visibilityClause}
       ORDER BY COALESCE("postedAt", "createdAt") DESC, id ASC
       LIMIT ${limitParam};

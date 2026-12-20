@@ -22,6 +22,10 @@ export interface JobCardProps {
     postedAt: string | Date | null;
     createdAt: string | Date | null;
     matchScore: number | null;
+    origin?: "SCRAPED" | "MANUAL" | "EXTERNAL";
+    sourcePortalName?: string | null;
+    classificationStatus?: string;
+    classificationError?: string | null;
     matchedSkills?: string[];
     disqualified?: boolean;
     disqualifyReason?: string | null;
@@ -91,7 +95,9 @@ export default function JobCard({
     MAX_CARD_SKILL_TAGS,
   );
 
-  const salaryText = job.jobFacts ? formatSalary(job.jobFacts, "compact") : null;
+  const salaryText = job.jobFacts
+    ? formatSalary(job.jobFacts, "compact")
+    : null;
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.target !== e.currentTarget) return;
@@ -125,94 +131,152 @@ export default function JobCard({
           className="absolute left-0 top-0 bottom-0 w-1.5 bg-blue-400"
         />
       )}
-      <div className={isSelected && job.disqualified ? "opacity-75" : undefined}>
+      <div
+        className={isSelected && job.disqualified ? "opacity-75" : undefined}
+      >
         <Space direction="vertical" size="small" className="w-full">
-        <div className="flex items-start justify-between gap-4">
-          <div className="flex-1 min-w-0">
-            <h4 className="text-white font-bold text-base m-0 leading-snug truncate">
-              {job.title}
-            </h4>
-            <div className="flex items-center gap-1.5 mt-1 text-zinc-400">
-              <Building2 size={14} className="text-zinc-500" />
-              <Text className="text-zinc-400 font-medium text-sm truncate block max-w-[200px]">
-                {job.company}
-              </Text>
+          <div className="flex items-start justify-between gap-4">
+            <div className="flex-1 min-w-0">
+              <h4 className="text-white font-bold text-base m-0 leading-snug truncate">
+                {job.title}
+              </h4>
+              <div className="flex items-center gap-1.5 mt-1 text-zinc-400">
+                <Building2 size={14} className="text-zinc-500" />
+                <Text className="text-zinc-400 font-medium text-sm truncate block max-w-[200px]">
+                  {job.company}
+                </Text>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={handleHideClick}
+                disabled={isHiding}
+                aria-label={isHidden ? "Unhide job" : "Hide job"}
+                title={isHidden ? "Unhide job" : "Hide job"}
+                className="p-0.5 rounded hover:bg-zinc-800/60 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                {isHidden ? (
+                  <Eye
+                    size={16}
+                    className="text-zinc-400 hover:text-zinc-200"
+                  />
+                ) : (
+                  <EyeOff
+                    size={16}
+                    className="text-zinc-500 hover:text-zinc-300"
+                  />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={toggleFavorite}
+                disabled={togglingFavorite}
+                aria-label={
+                  favorite ? "Remove from favorites" : "Add to favorites"
+                }
+                aria-pressed={favorite}
+                className="p-0.5 rounded hover:bg-zinc-800/60 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <Star
+                  size={16}
+                  className={favorite ? "text-yellow-400" : "text-zinc-600"}
+                  fill={favorite ? "currentColor" : "none"}
+                />
+              </button>
+              <MatchBadge
+                score={job.matchScore}
+                disqualified={job.disqualified}
+                disqualifyReason={job.disqualifyReason}
+              />
             </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleHideClick}
-              disabled={isHiding}
-              aria-label={isHidden ? "Unhide job" : "Hide job"}
-              title={isHidden ? "Unhide job" : "Hide job"}
-              className="p-0.5 rounded hover:bg-zinc-800/60 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              {isHidden ? (
-                <Eye size={16} className="text-zinc-400 hover:text-zinc-200" />
-              ) : (
-                <EyeOff size={16} className="text-zinc-500 hover:text-zinc-300" />
+
+          {job.origin && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {job.origin === "EXTERNAL" && (
+                <Tag
+                  color="purple"
+                  className="m-0 border-0 bg-purple-950/50 text-purple-300 text-xs font-medium"
+                >
+                  External Import
+                </Tag>
               )}
-            </button>
-            <button
-              type="button"
-              onClick={toggleFavorite}
-              disabled={togglingFavorite}
-              aria-label={
-                favorite ? "Remove from favorites" : "Add to favorites"
-              }
-              aria-pressed={favorite}
-              className="p-0.5 rounded hover:bg-zinc-800/60 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-            >
-              <Star
-                size={16}
-                className={favorite ? "text-yellow-400" : "text-zinc-600"}
-                fill={favorite ? "currentColor" : "none"}
-              />
-            </button>
-            <MatchBadge
-              score={job.matchScore}
-              disqualified={job.disqualified}
-              disqualifyReason={job.disqualifyReason}
+              {job.origin === "MANUAL" && (
+                <Tag
+                  color="cyan"
+                  className="m-0 border-0 bg-cyan-950/50 text-cyan-300 text-xs font-medium"
+                >
+                  Manual Entry
+                </Tag>
+              )}
+              {job.origin === "SCRAPED" && (
+                <Tag className="m-0 border-0 bg-zinc-800/60 text-zinc-400 text-xs font-medium">
+                  Portal Scraped
+                </Tag>
+              )}
+              {job.origin === "EXTERNAL" && job.sourcePortalName && (
+                <Tag className="m-0 border-0 bg-zinc-800/80 text-zinc-300 text-xs">
+                  {job.sourcePortalName}
+                </Tag>
+              )}
+              {job.origin === "EXTERNAL" && job.classificationStatus && (
+                <Tag
+                  title={
+                    job.classificationStatus === "FAILED" &&
+                    job.classificationError
+                      ? job.classificationError
+                      : undefined
+                  }
+                  className={`m-0 border-0 text-xs font-medium ${
+                    job.classificationStatus === "COMPLETED"
+                      ? "bg-emerald-950/50 text-emerald-300"
+                      : job.classificationStatus === "FAILED"
+                        ? "bg-rose-950/50 text-rose-300"
+                        : "bg-amber-950/50 text-amber-300"
+                  }`}
+                >
+                  {job.classificationStatus}
+                </Tag>
+              )}
+            </div>
+          )}
+
+          {!job.disqualified && cardMatchedSkills.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {cardMatchedSkills.map((skill) => (
+                <Tag
+                  key={skill}
+                  className="m-0 border-0 bg-emerald-950/40 text-emerald-400 text-xs py-0.5 px-2 rounded font-medium"
+                >
+                  {skill}
+                </Tag>
+              ))}
+            </div>
+          )}
+
+          {salaryText && (
+            <div className="flex items-center gap-1 text-xs text-emerald-400/90 font-medium min-w-0">
+              <span className="truncate" title={salaryText}>
+                {salaryText}
+              </span>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between mt-3 text-xs text-zinc-500 border-t border-zinc-900/80 pt-2.5">
+            <span className="flex items-center gap-1 truncate max-w-[150px]">
+              <MapPin size={13} className="text-zinc-600" />
+              {Array.isArray(job.location) && job.location.length > 0
+                ? job.location.join(", ")
+                : "Remote / Unspecified"}
+            </span>
+            <ListingDates
+              postedAt={job.postedAt}
+              createdAt={job.createdAt}
+              className="flex flex-col gap-0.5 shrink-0 text-xs text-zinc-500"
             />
           </div>
-        </div>
-
-        {!job.disqualified && cardMatchedSkills.length > 0 && (
-          <div className="flex flex-wrap gap-1.5">
-            {cardMatchedSkills.map((skill) => (
-              <Tag
-                key={skill}
-                className="m-0 border-0 bg-emerald-950/40 text-emerald-400 text-xs py-0.5 px-2 rounded font-medium"
-              >
-                {skill}
-              </Tag>
-            ))}
-          </div>
-        )}
-
-        {salaryText && (
-          <div className="flex items-center gap-1 text-xs text-emerald-400/90 font-medium min-w-0">
-            <span className="truncate" title={salaryText}>
-              {salaryText}
-            </span>
-          </div>
-        )}
-
-        <div className="flex items-center justify-between mt-3 text-xs text-zinc-500 border-t border-zinc-900/80 pt-2.5">
-          <span className="flex items-center gap-1 truncate max-w-[150px]">
-            <MapPin size={13} className="text-zinc-600" />
-            {Array.isArray(job.location) && job.location.length > 0
-              ? job.location.join(", ")
-              : "Remote / Unspecified"}
-          </span>
-          <ListingDates
-            postedAt={job.postedAt}
-            createdAt={job.createdAt}
-            className="flex flex-col gap-0.5 shrink-0 text-xs text-zinc-500"
-          />
-        </div>
-      </Space>
+        </Space>
       </div>
     </Card>
   );

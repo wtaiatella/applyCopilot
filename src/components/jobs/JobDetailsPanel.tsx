@@ -40,6 +40,10 @@ interface JobListing {
   title: string;
   company: string;
   url: string;
+  origin?: "SCRAPED" | "MANUAL" | "EXTERNAL";
+  sourcePortalName?: string | null;
+  classificationStatus?: string;
+  classificationError?: string | null;
   location?: string[] | string | null;
   locationType?: string | null;
   jobType?: string | null;
@@ -199,7 +203,7 @@ export default function JobDetailsPanel({
               >
                 Create CV
               </Button>
-              {job.url && (
+              {job.url && /^https?:\/\//i.test(job.url.trim()) && (
                 <a
                   href={job.url}
                   target="_blank"
@@ -214,6 +218,57 @@ export default function JobDetailsPanel({
           <Text className="text-blue-400 text-lg font-medium block mt-1">
             {job.company}
           </Text>
+          {job.origin && (
+            <div className="flex flex-wrap items-center gap-2 mt-2">
+              {job.origin === "EXTERNAL" && (
+                <Tag
+                  color="purple"
+                  className="m-0 border-0 bg-purple-950/50 text-purple-300 text-xs font-medium"
+                >
+                  External Import
+                </Tag>
+              )}
+              {job.origin === "MANUAL" && (
+                <Tag
+                  color="cyan"
+                  className="m-0 border-0 bg-cyan-950/50 text-cyan-300 text-xs font-medium"
+                >
+                  Manual Entry
+                </Tag>
+              )}
+              {job.origin === "SCRAPED" && (
+                <Tag className="m-0 border-0 bg-zinc-800/60 text-zinc-400 text-xs font-medium">
+                  Portal Scraped
+                </Tag>
+              )}
+              {job.origin === "EXTERNAL" && job.sourcePortalName && (
+                <Tag className="m-0 border-0 bg-zinc-800 text-zinc-200 text-xs">
+                  {job.sourcePortalName}
+                </Tag>
+              )}
+              {job.origin === "EXTERNAL" && job.classificationStatus && (
+                <Tag
+                  className={`m-0 border-0 text-xs font-medium ${
+                    job.classificationStatus === "COMPLETED"
+                      ? "bg-emerald-950/50 text-emerald-300"
+                      : job.classificationStatus === "FAILED"
+                        ? "bg-rose-950/50 text-rose-300"
+                        : "bg-amber-950/50 text-amber-300"
+                  }`}
+                >
+                  {job.classificationStatus}
+                </Tag>
+              )}
+            </div>
+          )}
+          {job.origin === "EXTERNAL" &&
+            job.classificationStatus === "FAILED" &&
+            job.classificationError && (
+              <div className="mt-2 flex items-center gap-1.5 text-xs text-rose-400">
+                <AlertCircle size={14} className="shrink-0" />
+                <span>{job.classificationError}</span>
+              </div>
+            )}
         </div>
 
         {/* Metadata Badges */}

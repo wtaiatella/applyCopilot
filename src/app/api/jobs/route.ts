@@ -8,7 +8,7 @@ import {
   scoreMaxCosine,
   getMatchDisplayThreshold,
 } from "@/services/skillVectorLookupService";
-import { SkillKind } from "@prisma/client";
+import { SkillKind, type JobOrigin } from "@prisma/client";
 import type { ProfileFacts } from "@/lib/validation/profileFactsSchema";
 import type { JobFacts } from "@/lib/validation/jobFactsSchema";
 import type { UserPreferencesDTO } from "@/types/profile";
@@ -50,6 +50,8 @@ interface ScoredJob {
   id: string;
   portalId: string;
   externalJobId: string;
+  origin: JobOrigin;
+  sourcePortalName: string | null;
   title: string;
   company: string;
   location: string[];
@@ -57,6 +59,7 @@ interface ScoredJob {
   postedAt: Date | null;
   createdAt: Date;
   classificationStatus: string;
+  classificationError: string | null;
   isFullDescriptionFetched: boolean;
   fullDescription: string | null;
   jobFacts: JobFacts | null;
@@ -387,6 +390,8 @@ export async function GET(request: Request) {
       id: job.id,
       portalId: job.portalId,
       externalJobId: job.externalJobId,
+      origin: job.origin,
+      sourcePortalName: job.sourcePortalName,
       title: job.title,
       company: job.company,
       location: job.location,
@@ -394,6 +399,7 @@ export async function GET(request: Request) {
       postedAt: job.postedAt,
       createdAt: job.createdAt,
       classificationStatus: job.classificationStatus,
+      classificationError: job.classificationError,
       isFullDescriptionFetched: job.isFullDescriptionFetched,
       fullDescription: job.fullDescription,
       matchScore: job.matchScore,

@@ -416,3 +416,50 @@ describe("JobDetailsPanel — Hide/Unhide header action (APC-55)", () => {
     expect(onHideToggle).not.toHaveBeenCalled();
   });
 });
+
+describe("JobDetailsPanel — Origin, Portal Link & Processing Status (APC-59)", () => {
+  it("renders External Import badge, sourcePortalName, clickable https link, and FAILED error", async () => {
+    render(
+      <JobDetailsPanel
+        job={{
+          ...baseJob,
+          origin: "EXTERNAL",
+          sourcePortalName: "LinkedIn",
+          url: "https://www.linkedin.com/jobs/view/999",
+          classificationStatus: "FAILED",
+          classificationError: "AI gateway unavailable",
+        }}
+      />,
+    );
+
+    expect(await screen.findByText("External Import")).toBeInTheDocument();
+    expect(screen.getByText("LinkedIn")).toBeInTheDocument();
+    expect(screen.getByText("FAILED")).toBeInTheDocument();
+    expect(screen.getByText("AI gateway unavailable")).toBeInTheDocument();
+
+    const link = screen.getByRole("link", { name: "View Original Listing" });
+    expect(link).toHaveAttribute(
+      "href",
+      "https://www.linkedin.com/jobs/view/999",
+    );
+  });
+
+  it("does not render clickable link for non-http(s) URLs", async () => {
+    render(
+      <JobDetailsPanel
+        job={{
+          ...baseJob,
+          origin: "EXTERNAL",
+          url: "javascript:alert(1)",
+          classificationStatus: "PENDING",
+        }}
+      />,
+    );
+
+    expect(await screen.findByText("External Import")).toBeInTheDocument();
+    expect(screen.getByText("PENDING")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("link", { name: "View Original Listing" }),
+    ).not.toBeInTheDocument();
+  });
+});

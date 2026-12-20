@@ -84,7 +84,9 @@ describe("JobCard", () => {
     expect(unselectedCard).not.toBeNull();
     expect(unselectedCard).toHaveAttribute("aria-selected", "false");
     expect(unselectedCard).not.toHaveAttribute("aria-current");
-    expect(screen.queryByTestId("job-card-active-indicator")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("job-card-active-indicator"),
+    ).not.toBeInTheDocument();
 
     rerender(<JobCard job={baseJob} isSelected={true} onClick={() => {}} />);
 
@@ -92,9 +94,13 @@ describe("JobCard", () => {
     expect(selectedCard).not.toBeNull();
     expect(selectedCard).toHaveAttribute("aria-selected", "true");
     expect(selectedCard).toHaveAttribute("aria-current", "true");
-    expect(selectedCard!.className).toEqual(expect.stringContaining("border-blue-400"));
+    expect(selectedCard!.className).toEqual(
+      expect.stringContaining("border-blue-400"),
+    );
     expect(selectedCard!.className).toEqual(expect.stringContaining("ring-2"));
-    expect(selectedCard!.className).toEqual(expect.stringContaining("bg-blue-950/40"));
+    expect(selectedCard!.className).toEqual(
+      expect.stringContaining("bg-blue-950/40"),
+    );
     expect(screen.getByTestId("job-card-active-indicator")).toBeInTheDocument();
   });
 
@@ -139,7 +145,9 @@ describe("JobCard", () => {
     fireEvent.keyDown(card, { key: " " });
     expect(handleClick).toHaveBeenCalledTimes(2);
 
-    const favoriteBtn = screen.getByRole("button", { name: "Add to favorites" });
+    const favoriteBtn = screen.getByRole("button", {
+      name: "Add to favorites",
+    });
     fireEvent.keyDown(favoriteBtn, { key: "Enter" });
     expect(handleClick).toHaveBeenCalledTimes(2);
   });
@@ -164,7 +172,12 @@ describe("JobCard - compact salary line (APC-44)", () => {
       <JobCard
         job={{
           ...baseJob,
-          jobFacts: { salaryMin: 5000, salaryMax: 8000, currency: "USD", salaryPeriod: "MONTHLY" },
+          jobFacts: {
+            salaryMin: 5000,
+            salaryMax: 8000,
+            currency: "USD",
+            salaryPeriod: "MONTHLY",
+          },
         }}
         isSelected={false}
         onClick={() => {}}
@@ -176,7 +189,10 @@ describe("JobCard - compact salary line (APC-44)", () => {
   it("renders /yr when the salaryPeriod key is absent (legacy fact)", () => {
     render(
       <JobCard
-        job={{ ...baseJob, jobFacts: { salaryMin: 120000, salaryMax: 160000, currency: "USD" } }}
+        job={{
+          ...baseJob,
+          jobFacts: { salaryMin: 120000, salaryMax: 160000, currency: "USD" },
+        }}
         isSelected={false}
         onClick={() => {}}
       />,
@@ -312,5 +328,63 @@ describe("JobCard - Hide/Unhide action (APC-55)", () => {
     });
     expect(unfavBtn).toHaveAttribute("aria-pressed", "true");
     expect(unfavBtn).toBeDisabled();
+  });
+});
+
+describe("JobCard - Origin & Processing Status (APC-59)", () => {
+  it("renders External Import badge, sourcePortalName, and PENDING/COMPLETED/FAILED status", () => {
+    const { rerender } = render(
+      <JobCard
+        job={{
+          ...baseJob,
+          origin: "EXTERNAL",
+          sourcePortalName: "LinkedIn",
+          classificationStatus: "PENDING",
+        }}
+        isSelected={false}
+        onClick={() => {}}
+      />,
+    );
+
+    expect(screen.getByText("External Import")).toBeInTheDocument();
+    expect(screen.getByText("LinkedIn")).toBeInTheDocument();
+    expect(screen.getByText("PENDING")).toBeInTheDocument();
+
+    rerender(
+      <JobCard
+        job={{
+          ...baseJob,
+          origin: "EXTERNAL",
+          sourcePortalName: "Wellfound",
+          classificationStatus: "FAILED",
+          classificationError: "LLM timeout",
+        }}
+        isSelected={false}
+        onClick={() => {}}
+      />,
+    );
+
+    expect(screen.getByText("External Import")).toBeInTheDocument();
+    expect(screen.getByText("Wellfound")).toBeInTheDocument();
+    const failedTag = screen.getByText("FAILED");
+    expect(failedTag).toBeInTheDocument();
+    expect(failedTag).toHaveAttribute("title", "LLM timeout");
+  });
+
+  it("renders Portal Scraped badge for SCRAPED jobs", () => {
+    render(
+      <JobCard
+        job={{
+          ...baseJob,
+          origin: "SCRAPED",
+          classificationStatus: "COMPLETED",
+        }}
+        isSelected={false}
+        onClick={() => {}}
+      />,
+    );
+
+    expect(screen.getByText("Portal Scraped")).toBeInTheDocument();
+    expect(screen.queryByText("External Import")).not.toBeInTheDocument();
   });
 });

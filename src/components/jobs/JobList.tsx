@@ -50,6 +50,10 @@ export interface Job {
   id: string;
   portalId: string;
   externalJobId: string;
+  origin?: "SCRAPED" | "MANUAL" | "EXTERNAL";
+  sourcePortalName?: string | null;
+  classificationStatus?: string;
+  classificationError?: string | null;
   title: string;
   company: string;
   location: string[] | string | null;

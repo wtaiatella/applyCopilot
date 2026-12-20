@@ -17,6 +17,7 @@ import ProjectForm from "./ProjectForm";
 import SkillsForm from "./SkillsForm";
 import ReferencesForm from "./ReferencesForm";
 import PreferencesForm from "./PreferencesForm";
+import ApiTokensPanel from "./ApiTokensPanel";
 
 // Save Status Badge Component
 function SaveStatusIndicator({ status }: { status: SaveStatus }) {
@@ -60,6 +61,7 @@ const VALID_TAB_KEYS = new Set([
   "skills",
   "references",
   "preferences",
+  "api-tokens",
 ]);
 
 function resolveTabKey(tabParam: string | null): string {
@@ -326,6 +328,11 @@ export default function ProfileTabs() {
       key: "preferences",
       label: "Preferences",
       children: <PreferencesForm />,
+    },
+    {
+      key: "api-tokens",
+      label: "API Tokens",
+      children: <ApiTokensPanel />,
     },
   ];
 

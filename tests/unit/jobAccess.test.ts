@@ -1,7 +1,7 @@
 import { isJobAccessibleToProfile } from "@/lib/jobs/jobAccess";
 
 describe("isJobAccessibleToProfile", () => {
-  it("allows SCRAPED jobs for any profile including null", () => {
+  it("allows SCRAPED jobs for any non-empty profile and denies null/undefined", () => {
     expect(
       isJobAccessibleToProfile(
         { origin: "SCRAPED", createdByProfileId: null },
@@ -13,7 +13,13 @@ describe("isJobAccessibleToProfile", () => {
         { origin: "SCRAPED", createdByProfileId: null },
         null,
       ),
-    ).toBe(true);
+    ).toBe(false);
+    expect(
+      isJobAccessibleToProfile(
+        { origin: "SCRAPED", createdByProfileId: null },
+        undefined,
+      ),
+    ).toBe(false);
   });
 
   it("allows MANUAL jobs only for the owning profile", () => {

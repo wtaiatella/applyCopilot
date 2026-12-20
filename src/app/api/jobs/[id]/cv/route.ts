@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth/auth";
 import { prisma } from "@/lib/db/prisma";
+import { isJobAccessibleToProfile } from "@/lib/jobs/jobAccess";
 import { logger } from "@/lib/logging/logger";
 
 interface Params {
@@ -23,9 +24,30 @@ export async function GET(_req: Request, props: Params) {
 
     const userId = session.user.id;
 
-    const profile = await prisma.userProfile.findUnique({ where: { userId } });
+    const [job, profile] = await Promise.all([
+      prisma.jobListing.findUnique({
+        where: { id: jobListingId },
+        select: { id: true, origin: true, createdByProfileId: true },
+      }),
+      prisma.userProfile.findUnique({ where: { userId } }),
+    ]);
+
+    if (!job) {
+      return NextResponse.json(
+        { error: "Job listing not found" },
+        { status: 404 },
+      );
+    }
+
     if (!profile) {
-      return NextResponse.json({ status: "not_started", cvId: null });
+      if (job.origin === "SCRAPED") {
+        return NextResponse.json({ status: "not_started", cvId: null });
+      }
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
+    if (!isJobAccessibleToProfile(job, profile.id)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
     const cv = await prisma.cV.findFirst({

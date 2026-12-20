@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { auth } from "@/lib/auth/auth";
 import { prisma } from "@/lib/db/prisma";
+import { isJobAccessibleToProfile } from "@/lib/jobs/jobAccess";
 import { logger } from "@/lib/logging/logger";
 import { CreateCVSchema } from "@/lib/validation/cvSchemas";
 import { buildSnapshotFromProfile } from "@/services/cvSnapshotService";
@@ -64,6 +65,10 @@ export async function POST(req: Request) {
         { error: "Job listing not found" },
         { status: 404 },
       );
+    }
+
+    if (!isJobAccessibleToProfile(jobListing, profile.id)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
     const alreadyExisting = await prisma.cV.findFirst({

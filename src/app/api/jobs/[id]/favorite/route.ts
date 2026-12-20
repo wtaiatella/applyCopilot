@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth/auth";
 import { prisma } from "@/lib/db/prisma";
+import { isJobAccessibleToProfile } from "@/lib/jobs/jobAccess";
 import { logger } from "@/lib/logging/logger";
 import { FavoriteSchema } from "@/lib/validation/applicationSchemas";
 
@@ -11,9 +12,10 @@ interface Params {
 /**
  * PUT /api/jobs/[id]/favorite — idempotent per-profile Favorite set (FR-17, FR-18, AC.8).
  *
- * `JobListing` is shared/global, so this route never requires ownership of it — only the
- * `JobFavorite` row it writes is scoped to the caller's own `profileId` (Security
- * Requirements), always written/read through `{ profileId, jobListingId }`.
+ * Enforces `isJobAccessibleToProfile` so `SCRAPED` listings are accessible to any
+ * authenticated profile while private `MANUAL` and `EXTERNAL` listings are restricted
+ * to their creating profile (`403` otherwise). The `JobFavorite` row is scoped to
+ * `{ profileId, jobListingId }`.
  */
 export async function PUT(req: Request, props: Params) {
   try {
@@ -25,7 +27,7 @@ export async function PUT(req: Request, props: Params) {
 
     const job = await prisma.jobListing.findUnique({
       where: { id: jobListingId },
-      select: { id: true },
+      select: { id: true, origin: true, createdByProfileId: true },
     });
     if (!job) {
       return NextResponse.json(
@@ -62,6 +64,10 @@ export async function PUT(req: Request, props: Params) {
         { error: "User profile not found. Please create a profile first." },
         { status: 400 },
       );
+    }
+
+    if (!isJobAccessibleToProfile(job, profile.id)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
     const profileId = profile.id;

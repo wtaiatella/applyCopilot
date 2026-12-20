@@ -14,12 +14,16 @@ export function isJobAccessibleToProfile(
   job: JobAccessTarget,
   profileId: string | null | undefined,
 ): boolean {
+  if (!profileId) {
+    return false;
+  }
+
   if (job.origin === "SCRAPED") {
     return true;
   }
 
   if (job.origin === "MANUAL" || job.origin === "EXTERNAL") {
-    if (!profileId || !job.createdByProfileId) {
+    if (!job.createdByProfileId) {
       return false;
     }
     return job.createdByProfileId === profileId;

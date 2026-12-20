@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth/auth";
 import { prisma } from "@/lib/db/prisma";
+import { isJobAccessibleToProfile } from "@/lib/jobs/jobAccess";
 import { runDeepAnalysis } from "@/services/deepAnalysisService";
 import { logger } from "@/lib/logging/logger";
 
@@ -16,12 +17,32 @@ export async function GET(
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
 
-    const profile = await prisma.userProfile.findUnique({
-      where: { userId: session.user.id },
-    });
+    const [job, profile] = await Promise.all([
+      prisma.jobListing.findUnique({
+        where: { id: jobId },
+        select: { id: true, origin: true, createdByProfileId: true },
+      }),
+      prisma.userProfile.findUnique({
+        where: { userId: session.user.id },
+      }),
+    ]);
+
+    if (!job) {
+      return NextResponse.json(
+        { error: "Job Listing not found" },
+        { status: 404 },
+      );
+    }
 
     if (!profile) {
-      return NextResponse.json({ cached: false });
+      if (job.origin === "SCRAPED") {
+        return NextResponse.json({ cached: false });
+      }
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
+    if (!isJobAccessibleToProfile(job, profile.id)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
     const cachedAnalysis = await prisma.jobAnalysis.findUnique({
@@ -34,8 +55,13 @@ export async function GET(
 
     return NextResponse.json({ cached: false });
   } catch (error: unknown) {
-    const errMsg = error instanceof Error ? error.message : String(error);
-    return NextResponse.json({ error: errMsg }, { status: 500 });
+    logger.error("[DeepAnalysisAPI] Failed to fetch cached analysis", {
+      error,
+    });
+    return NextResponse.json(
+      { error: "Internal server error" },
+      { status: 500 },
+    );
   }
 }
 
@@ -59,6 +85,8 @@ export async function POST(
       where: { id: jobId },
       select: {
         id: true,
+        origin: true,
+        createdByProfileId: true,
         title: true,
         company: true,
         fullDescription: true,
@@ -94,6 +122,10 @@ export async function POST(
       );
     }
 
+    if (!isJobAccessibleToProfile(job, profile.id)) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+
     // 4. Check cache
     const cachedAnalysis = await prisma.jobAnalysis.findUnique({
       where: { profileId_jobId: { profileId: profile.id, jobId: job.id } },
@@ -126,10 +158,9 @@ export async function POST(
 
     return NextResponse.json(newAnalysis);
   } catch (error: unknown) {
-    const errMsg = error instanceof Error ? error.message : String(error);
-    logger.error("[DeepAnalysisAPI] Deep analysis failed", { error: errMsg });
+    logger.error("[DeepAnalysisAPI] Deep analysis failed", { error });
     return NextResponse.json(
-      { error: errMsg || "Internal Server Error" },
+      { error: "Internal server error" },
       { status: 500 },
     );
   }

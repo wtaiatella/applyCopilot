@@ -14,6 +14,16 @@ import {
   POST as importJobsRoute,
 } from "@/app/api/jobs/import/route";
 import { GET as getJobsRoute } from "@/app/api/jobs/route";
+import { GET as getJobByIdRoute } from "@/app/api/jobs/[id]/route";
+import { PUT as favoriteJobRoute } from "@/app/api/jobs/[id]/favorite/route";
+import {
+  GET as getAnalyzeJobRoute,
+  POST as postAnalyzeJobRoute,
+} from "@/app/api/jobs/[id]/analyze/route";
+import { GET as getJobCvRoute } from "@/app/api/jobs/[id]/cv/route";
+import { POST as createCvRoute } from "@/app/api/cv/route";
+import { POST as applyCvRoute } from "@/app/api/cv/[cvId]/apply/route";
+import { purgeExpiredOrphanJobs } from "@/services/jobCleanupService";
 import { makeTestEmail, safeCleanup } from "./helpers/test-fixtures";
 
 jest.mock("@/lib/auth/auth", () => ({
@@ -1276,5 +1286,312 @@ describe("Private EXTERNAL Job Visibility, Origin/Status DTO & No Auto-Favorite 
     ]);
     expect(favoritesCount).toBe(0);
     expect(applicationsCount).toBe(0);
+  });
+
+  it("supports full candidate workflow parity for EXTERNAL jobs and enforces 403 cross-user guards (T030-T034)", async () => {
+    const owner = await createTestUser("ext-workflow-owner");
+    const intruder = await createTestUser("ext-workflow-intruder");
+    const ownerProfileId = owner.profile!.id;
+
+    // 1. Owner imports an EXTERNAL job
+    mockAuth.mockResolvedValue({ user: { id: owner.id } });
+    const importRes = await importJobsRoute(
+      new Request("http://localhost:3100/api/jobs/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          items: [
+            {
+              url: "https://www.linkedin.com/jobs/view/777888",
+              title: "Staff Platform Engineer",
+              company: "ParityCorp",
+              description:
+                "Lead platform reliability, PostgreSQL scaling, and API security.",
+              sourcePortal: "LinkedIn",
+              externalJobId: "777888",
+            },
+          ],
+        }),
+      }),
+    );
+    expect(importRes.status).toBe(200);
+    const importData = await importRes.json();
+    const extJobId = importData.results[0].jobId as string;
+    jobIds.push(extJobId);
+
+    // 2. Owner can fetch GET /api/jobs/[id], favorite, check analyze, create CV, and apply
+    const ownerGetRes = await getJobByIdRoute(
+      new Request(`http://localhost:3100/api/jobs/${extJobId}`),
+      { params: Promise.resolve({ id: extJobId }) },
+    );
+    expect(ownerGetRes.status).toBe(200);
+    const ownerGetData = await ownerGetRes.json();
+    expect(ownerGetData).toMatchObject({
+      id: extJobId,
+      origin: "EXTERNAL",
+      isOwner: true,
+    });
+
+    const ownerFavRes = await favoriteJobRoute(
+      new Request(`http://localhost:3100/api/jobs/${extJobId}/favorite`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ favorite: true }),
+      }),
+      { params: Promise.resolve({ id: extJobId }) },
+    );
+    expect(ownerFavRes.status).toBe(200);
+    expect(await ownerFavRes.json()).toMatchObject({
+      jobListingId: extJobId,
+      favorite: true,
+    });
+
+    // Seed cached JobAnalysis so we verify GET /analyze without invoking live LLM
+    await prisma.jobAnalysis.create({
+      data: {
+        profileId: ownerProfileId,
+        jobId: extJobId,
+        strengths: ["PostgreSQL"],
+        weaknesses: [],
+        missingSkills: [],
+        verdict: "APPLY",
+        justification: "Strong alignment with platform engineering.",
+      },
+    });
+    const ownerAnalyzeGetRes = await getAnalyzeJobRoute(
+      new Request(`http://localhost:3100/api/jobs/${extJobId}/analyze`),
+      { params: Promise.resolve({ id: extJobId }) },
+    );
+    expect(ownerAnalyzeGetRes.status).toBe(200);
+    expect(await ownerAnalyzeGetRes.json()).toMatchObject({
+      cached: true,
+      analysis: { verdict: "APPLY" },
+    });
+
+    const ownerAnalyzePostRes = await postAnalyzeJobRoute(
+      new Request(`http://localhost:3100/api/jobs/${extJobId}/analyze`, {
+        method: "POST",
+      }),
+      { params: Promise.resolve({ id: extJobId }) },
+    );
+    expect(ownerAnalyzePostRes.status).toBe(200);
+
+    // Create tailored CV and mark as applied (Application Tracker parity)
+    const createCvRes = await createCvRoute(
+      new Request("http://localhost:3100/api/cv", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jobListingId: extJobId }),
+      }),
+    );
+    expect(createCvRes.status).toBe(201);
+    const cvData = await createCvRes.json();
+    const cvId = cvData.id as string;
+
+    const ownerCvStatusDraft = await getJobCvRoute(
+      new Request(`http://localhost:3100/api/jobs/${extJobId}/cv`),
+      { params: Promise.resolve({ id: extJobId }) },
+    );
+    expect(ownerCvStatusDraft.status).toBe(200);
+    expect(await ownerCvStatusDraft.json()).toEqual({
+      status: "draft",
+      cvId,
+    });
+
+    const applyRes = await applyCvRoute(
+      new Request(`http://localhost:3100/api/cv/${cvId}/apply`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      }),
+      { params: Promise.resolve({ cvId }) },
+    );
+    expect(applyRes.status).toBe(200);
+
+    const ownerCvStatusApplied = await getJobCvRoute(
+      new Request(`http://localhost:3100/api/jobs/${extJobId}/cv`),
+      { params: Promise.resolve({ id: extJobId }) },
+    );
+    expect(ownerCvStatusApplied.status).toBe(200);
+    expect(await ownerCvStatusApplied.json()).toEqual({
+      status: "applied",
+      cvId,
+    });
+
+    // 3. Cross-user 403 guards: intruder is denied across every workflow endpoint
+    mockAuth.mockResolvedValue({ user: { id: intruder.id } });
+
+    const intruderGet = await getJobByIdRoute(
+      new Request(`http://localhost:3100/api/jobs/${extJobId}`),
+      { params: Promise.resolve({ id: extJobId }) },
+    );
+    expect(intruderGet.status).toBe(403);
+
+    const intruderFav = await favoriteJobRoute(
+      new Request(`http://localhost:3100/api/jobs/${extJobId}/favorite`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ favorite: true }),
+      }),
+      { params: Promise.resolve({ id: extJobId }) },
+    );
+    expect(intruderFav.status).toBe(403);
+
+    const intruderAnalyzeGet = await getAnalyzeJobRoute(
+      new Request(`http://localhost:3100/api/jobs/${extJobId}/analyze`),
+      { params: Promise.resolve({ id: extJobId }) },
+    );
+    expect(intruderAnalyzeGet.status).toBe(403);
+
+    const intruderAnalyzePost = await postAnalyzeJobRoute(
+      new Request(`http://localhost:3100/api/jobs/${extJobId}/analyze`, {
+        method: "POST",
+      }),
+      { params: Promise.resolve({ id: extJobId }) },
+    );
+    expect(intruderAnalyzePost.status).toBe(403);
+
+    const intruderJobCv = await getJobCvRoute(
+      new Request(`http://localhost:3100/api/jobs/${extJobId}/cv`),
+      { params: Promise.resolve({ id: extJobId }) },
+    );
+    expect(intruderJobCv.status).toBe(403);
+
+    const intruderCreateCv = await createCvRoute(
+      new Request("http://localhost:3100/api/cv", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jobListingId: extJobId }),
+      }),
+    );
+    expect(intruderCreateCv.status).toBe(403);
+  });
+
+  it("enforces purgeExpiredOrphanJobs retention parity for EXTERNAL jobs (T034)", async () => {
+    const owner = await createTestUser("ext-retention");
+    const ownerProfileId = owner.profile!.id;
+    const fiftyDaysAgo = new Date(Date.now() - 50 * 24 * 60 * 60 * 1000);
+
+    const makeExpiredExternal = async (
+      suffix: string,
+      classificationStatus: "PENDING" | "COMPLETED" = "PENDING",
+    ) => {
+      const row = await prisma.jobListing.create({
+        data: {
+          portalId: "external",
+          externalJobId: `ext-ret-${suffix}`,
+          origin: "EXTERNAL",
+          createdByProfileId: ownerProfileId,
+          sourcePortalName: "LinkedIn",
+          title: `Expired External ${suffix}`,
+          company: "RetentionCo",
+          url: `https://example.com/jobs/ext-ret-${suffix}`,
+          canonicalUrl: `https://example.com/jobs/ext-ret-${suffix}`,
+          fullDescription: "Expired external job for retention parity.",
+          classificationStatus,
+          postedAt: fiftyDaysAgo,
+          createdAt: fiftyDaysAgo,
+        },
+      });
+      jobIds.push(row.id);
+      return row;
+    };
+
+    const orphanPendingExt = await makeExpiredExternal(
+      "orphan-pending",
+      "PENDING",
+    );
+    const orphanCompletedExt = await makeExpiredExternal(
+      "orphan-completed",
+      "COMPLETED",
+    );
+    const favProtectedExt = await makeExpiredExternal("fav", "COMPLETED");
+    const analysisProtectedExt = await makeExpiredExternal(
+      "analysis",
+      "COMPLETED",
+    );
+    const cvProtectedExt = await makeExpiredExternal("cv", "COMPLETED");
+    const appProtectedExt = await makeExpiredExternal("app", "COMPLETED");
+
+    await prisma.jobFavorite.create({
+      data: { profileId: ownerProfileId, jobListingId: favProtectedExt.id },
+    });
+    await prisma.jobAnalysis.create({
+      data: {
+        profileId: ownerProfileId,
+        jobId: analysisProtectedExt.id,
+        strengths: ["TypeScript"],
+        weaknesses: [],
+        missingSkills: [],
+        verdict: "APPLY",
+        justification: "Protected by JobAnalysis.",
+      },
+    });
+    const protectedCv = await prisma.cV.create({
+      data: {
+        profileId: ownerProfileId,
+        jobListingId: cvProtectedExt.id,
+        name: "Protected External CV",
+        status: "DRAFT",
+        snapshotData: {},
+      },
+    });
+    // Also add a favorite on cvProtectedExt, then remove it before purge to verify
+    // the remaining CV record still protects the listing.
+    await prisma.jobFavorite.create({
+      data: { profileId: ownerProfileId, jobListingId: cvProtectedExt.id },
+    });
+    await prisma.jobFavorite.delete({
+      where: {
+        profileId_jobListingId: {
+          profileId: ownerProfileId,
+          jobListingId: cvProtectedExt.id,
+        },
+      },
+    });
+
+    const appCv = await prisma.cV.create({
+      data: {
+        profileId: ownerProfileId,
+        jobListingId: appProtectedExt.id,
+        name: "Applied External CV",
+        status: "APPLIED",
+        snapshotData: {},
+      },
+    });
+    await prisma.application.create({
+      data: {
+        profileId: ownerProfileId,
+        jobListingId: appProtectedExt.id,
+        cvId: appCv.id,
+        stage: "APPLIED",
+      },
+    });
+    expect(protectedCv.id).toBeTruthy();
+
+    await purgeExpiredOrphanJobs(45);
+
+    const [
+      orphanPendingAfter,
+      orphanCompletedAfter,
+      favAfter,
+      analysisAfter,
+      cvAfter,
+      appAfter,
+    ] = await Promise.all([
+      prisma.jobListing.findUnique({ where: { id: orphanPendingExt.id } }),
+      prisma.jobListing.findUnique({ where: { id: orphanCompletedExt.id } }),
+      prisma.jobListing.findUnique({ where: { id: favProtectedExt.id } }),
+      prisma.jobListing.findUnique({ where: { id: analysisProtectedExt.id } }),
+      prisma.jobListing.findUnique({ where: { id: cvProtectedExt.id } }),
+      prisma.jobListing.findUnique({ where: { id: appProtectedExt.id } }),
+    ]);
+
+    expect(orphanPendingAfter).toBeNull();
+    expect(orphanCompletedAfter).toBeNull();
+    expect(favAfter).not.toBeNull();
+    expect(analysisAfter).not.toBeNull();
+    expect(cvAfter).not.toBeNull();
+    expect(appAfter).not.toBeNull();
   });
 });

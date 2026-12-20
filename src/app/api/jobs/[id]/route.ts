@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth/auth";
 import { prisma } from "@/lib/db/prisma";
+import { isJobAccessibleToProfile } from "@/lib/jobs/jobAccess";
 import { logger } from "@/lib/logging/logger";
 
 interface Params {
@@ -27,6 +28,7 @@ export async function GET(_req: Request, props: Params) {
         select: {
           id: true,
           portalId: true,
+          origin: true,
           createdByProfileId: true,
           title: true,
           company: true,
@@ -59,14 +61,25 @@ export async function GET(_req: Request, props: Params) {
       );
     }
 
-    const isOwner =
-      job.portalId === "manual" &&
-      Boolean(profile?.id) &&
-      job.createdByProfileId === profile?.id;
+    const effectiveOrigin =
+      job.origin ?? (job.portalId === "manual" ? "MANUAL" : "SCRAPED");
 
-    if (job.portalId === "manual" && !isOwner) {
+    if (
+      !isJobAccessibleToProfile(
+        {
+          origin: effectiveOrigin,
+          createdByProfileId: job.createdByProfileId,
+        },
+        profile?.id,
+      )
+    ) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
+
+    const isOwner =
+      (effectiveOrigin === "MANUAL" || effectiveOrigin === "EXTERNAL") &&
+      Boolean(profile?.id) &&
+      job.createdByProfileId === profile?.id;
 
     return NextResponse.json({
       ...job,

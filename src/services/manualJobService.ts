@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Prisma, SalaryPeriod, SkillKind } from "@prisma/client";
 import { prisma } from "@/lib/db/prisma";
+import { canonicalizeJobUrl } from "@/lib/jobs/urlNormalizer";
 import { logger } from "@/lib/logging/logger";
 import { generateEmbedding } from "@/lib/ai/vector-service";
 import { toPreferencePeriod } from "@/lib/salary/salary";
@@ -98,9 +99,11 @@ export function buildJobListingColumnsFromInput(
         : [];
 
   return {
+    origin: "MANUAL" as const,
     title: input.title,
     company: input.company,
     url: input.url ?? null,
+    canonicalUrl: input.url ? canonicalizeJobUrl(input.url) : null,
     location: resolvedLocation,
     fullDescription: input.fullDescription ?? null,
     isFullDescriptionFetched: Boolean(input.fullDescription?.trim()),

@@ -2,10 +2,13 @@
  * @jest-environment node
  */
 import "dotenv/config";
+import { Prisma } from "@prisma/client";
 import { assertSafeTestDb } from "./helpers/assert-safe-test-db";
 import { prisma, pool } from "@/lib/db/prisma";
 import { auth } from "@/lib/auth/auth";
 import { createApiToken, revokeApiToken } from "@/services/apiTokenService";
+import { createManualJob, updateManualJob } from "@/services/manualJobService";
+import { importExternalJobs } from "@/services/externalJobImportService";
 import {
   MAX_IMPORT_BODY_BYTES,
   POST as importJobsRoute,
@@ -29,20 +32,15 @@ describe("External Job Import Endpoint (APC-59, T017)", () => {
   afterEach(async () => {
     jest.clearAllMocks();
     await safeCleanup("external-job-import.test.ts afterEach", async () => {
-      if (jobIds.length > 0) {
-        await prisma.jobListing.deleteMany({ where: { id: { in: jobIds } } });
-      }
       if (userIds.length > 0) {
         await prisma.user.deleteMany({ where: { id: { in: userIds } } });
+      }
+      if (jobIds.length > 0) {
+        await prisma.jobListing.deleteMany({ where: { id: { in: jobIds } } });
       }
     });
     jobIds.length = 0;
     userIds.length = 0;
-  });
-
-  afterAll(async () => {
-    await prisma.$disconnect();
-    await pool.end();
   });
 
   async function createTestUser(prefix: string, withProfile = true) {
@@ -343,5 +341,498 @@ describe("External Job Import Endpoint (APC-59, T017)", () => {
     const sessionBody = await sessionOkRes.json();
     expect(sessionBody.summary.imported).toBe(1);
     jobIds.push(sessionBody.results[0].jobId);
+  });
+});
+
+describe("External Job Import Deduplication & Isolation (APC-59, T021)", () => {
+  const userIds: string[] = [];
+  const jobIds: string[] = [];
+
+  beforeAll(() => {
+    assertSafeTestDb();
+  });
+
+  afterEach(async () => {
+    jest.restoreAllMocks();
+    jest.clearAllMocks();
+    await safeCleanup(
+      "external-job-import.test.ts dedup afterEach",
+      async () => {
+        if (userIds.length > 0) {
+          await prisma.user.deleteMany({ where: { id: { in: userIds } } });
+        }
+        if (jobIds.length > 0) {
+          await prisma.jobListing.deleteMany({ where: { id: { in: jobIds } } });
+        }
+      },
+    );
+    jobIds.length = 0;
+    userIds.length = 0;
+  });
+
+  afterAll(async () => {
+    await prisma.$disconnect();
+    await pool.end();
+  });
+
+  async function createTestUser(prefix: string) {
+    const user = await prisma.user.create({
+      data: {
+        email: makeTestEmail(prefix),
+        password: "hashedpassword123",
+        profile: {
+          create: {
+            firstName: "Dedup",
+            lastName: "Tester",
+          },
+        },
+      },
+      include: { profile: true },
+    });
+    userIds.push(user.id);
+    return user;
+  }
+
+  it("deduplicates intra-batch by canonical URL and (sourcePortal, externalJobId) keeping first valid occurrence", async () => {
+    const user = await createTestUser("dedup-intra");
+    mockAuth.mockResolvedValue({
+      user: { id: user.id, email: user.email },
+    });
+
+    const res = await importJobsRoute(
+      new Request("http://localhost:3100/api/jobs/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          items: [
+            {
+              url: "https://example.com/jobs/42/",
+              title: "First Occurrence",
+              company: "Alpha Inc",
+              description:
+                "First valid job description with enough length to pass validation.",
+              sourcePortal: "LinkedIn",
+              externalJobId: "li-42",
+            },
+            {
+              // Same canonical URL (trailing slash + tracking param)
+              url: "HTTPS://EXAMPLE.COM/jobs/42?utm_source=newsletter&fbclid=abc",
+              title: "Second Occurrence URL Dup",
+              company: "Beta Inc",
+              description:
+                "Duplicate by canonical URL should reference the first item.",
+            },
+            {
+              // Different URL, same (sourcePortal, externalJobId) case-insensitively
+              url: "https://example.com/jobs/42-mirror",
+              title: "Third Occurrence SourceKey Dup",
+              company: "Gamma Inc",
+              description:
+                "Duplicate by sourcePortal + externalJobId should reference the first item.",
+              sourcePortal: "linkedin",
+              externalJobId: "li-42",
+            },
+          ],
+        }),
+      }),
+    );
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.summary).toEqual({
+      total: 3,
+      imported: 1,
+      duplicate: 2,
+      rejected: 0,
+    });
+
+    const firstId = body.results[0].jobId as string;
+    jobIds.push(firstId);
+
+    expect(body.results[0]).toEqual({
+      index: 0,
+      status: "imported",
+      jobId: firstId,
+    });
+    expect(body.results[1]).toMatchObject({
+      index: 1,
+      status: "duplicate",
+      existingJobId: firstId,
+      existingOrigin: "EXTERNAL",
+    });
+    expect(body.results[2]).toMatchObject({
+      index: 2,
+      status: "duplicate",
+      existingJobId: firstId,
+      existingOrigin: "EXTERNAL",
+    });
+  });
+
+  it("deduplicates across SCRAPED, MANUAL, and prior EXTERNAL origins without overwriting user history", async () => {
+    const user = await createTestUser("dedup-cross-origin");
+    const profileId = user.profile!.id;
+    mockAuth.mockResolvedValue({
+      user: { id: user.id, email: user.email },
+    });
+
+    // 1. Existing SCRAPED listing (completed)
+    const scrapedJob = await prisma.jobListing.create({
+      data: {
+        origin: "SCRAPED",
+        portalId: "greenhouse",
+        externalJobId: "gh-9001",
+        url: "https://boards.greenhouse.io/acme/jobs/9001",
+        canonicalUrl: "https://boards.greenhouse.io/acme/jobs/9001",
+        title: "Scraped Platform Engineer",
+        company: "Acme Corp",
+        fullDescription: "Existing scraped job description.",
+        isFullDescriptionFetched: true,
+        classificationStatus: "COMPLETED",
+      },
+    });
+    jobIds.push(scrapedJob.id);
+
+    // 2. Existing MANUAL listing created via manualJobService (populates origin & canonicalUrl)
+    const manualRes = await createManualJob(user.id, {
+      title: "Manual Staff Engineer",
+      company: "Manual Co",
+      url: "https://jobs.lever.co/manualco/abc-123/?utm_medium=social",
+      location: ["Remote"],
+      fullDescription: "Original manual description edited by user.",
+    });
+    jobIds.push(manualRes.jobId);
+
+    await updateManualJob(user.id, manualRes.jobId, {
+      title: "Manual Staff Engineer (User Edited)",
+      company: "Manual Co",
+      url: "https://jobs.lever.co/manualco/abc-123/",
+      location: ["Remote"],
+      fullDescription: "User edited manual description must remain intact.",
+    });
+
+    const manualDbBefore = await prisma.jobListing.findUnique({
+      where: { id: manualRes.jobId },
+    });
+    expect(manualDbBefore?.origin).toBe("MANUAL");
+    expect(manualDbBefore?.canonicalUrl).toBe(
+      "https://jobs.lever.co/manualco/abc-123",
+    );
+
+    // Add user history (JobAnalysis, CV, Application) on the manual job
+    const analysis = await prisma.jobAnalysis.create({
+      data: {
+        profileId,
+        jobId: manualRes.jobId,
+        verdict: "CAUTION",
+        justification: "Strong fit analysis",
+      },
+    });
+    const cv = await prisma.cV.create({
+      data: {
+        profileId,
+        jobListingId: manualRes.jobId,
+        name: "Tailored Manual CV",
+        snapshotData: { summary: "Tailored" },
+      },
+    });
+    const application = await prisma.application.create({
+      data: {
+        cvId: cv.id,
+        profileId,
+        jobListingId: manualRes.jobId,
+        stage: "APPLIED",
+      },
+    });
+
+    // 3. Prior EXTERNAL listing
+    const priorExternal = await prisma.jobListing.create({
+      data: {
+        origin: "EXTERNAL",
+        portalId: "external",
+        externalJobId: "ext-prior-1",
+        sourcePortalName: "Indeed",
+        sourceExternalId: "ind-77",
+        url: "https://www.indeed.com/viewjob?jk=77",
+        canonicalUrl: "https://www.indeed.com/viewjob?jk=77",
+        title: "Prior External Job",
+        company: "Prior Co",
+        fullDescription: "Prior external description.",
+        isFullDescriptionFetched: true,
+        classificationStatus: "COMPLETED",
+        createdByProfileId: profileId,
+      },
+    });
+    jobIds.push(priorExternal.id);
+
+    // Import batch matching all 3 origins (SCRAPED by URL, SCRAPED by sourceKey, MANUAL by URL, EXTERNAL by sourceKey)
+    const res = await importJobsRoute(
+      new Request("http://localhost:3100/api/jobs/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          items: [
+            {
+              url: "https://boards.greenhouse.io/acme/jobs/9001/?ref=email",
+              title: "Overwrite Attempt Scraped",
+              company: "Other Co",
+              description:
+                "Should match SCRAPED by canonicalUrl and not overwrite.",
+            },
+            {
+              url: "https://boards.greenhouse.io/acme/jobs/9001-different-path",
+              title: "Overwrite Attempt Scraped SourceKey",
+              company: "Other Co",
+              description:
+                "Should match SCRAPED by (sourcePortal, externalJobId) case-insensitively.",
+              sourcePortal: "Greenhouse",
+              externalJobId: "gh-9001",
+            },
+            {
+              url: "https://jobs.lever.co/manualco/abc-123?gclid=xyz",
+              title: "Overwrite Attempt Manual",
+              company: "Evil Co",
+              description:
+                "Should match MANUAL by canonicalUrl and preserve all user history.",
+            },
+            {
+              url: "https://www.indeed.com/other-path",
+              title: "Overwrite Attempt Prior External",
+              company: "Evil Co",
+              description:
+                "Should match prior EXTERNAL by (sourcePortal, externalJobId).",
+              sourcePortal: "indeed",
+              externalJobId: "ind-77",
+            },
+          ],
+        }),
+      }),
+    );
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.summary).toEqual({
+      total: 4,
+      imported: 0,
+      duplicate: 4,
+      rejected: 0,
+    });
+    expect(body.results[0]).toMatchObject({
+      index: 0,
+      status: "duplicate",
+      existingJobId: scrapedJob.id,
+      existingOrigin: "SCRAPED",
+    });
+    expect(body.results[1]).toMatchObject({
+      index: 1,
+      status: "duplicate",
+      existingJobId: scrapedJob.id,
+      existingOrigin: "SCRAPED",
+    });
+    expect(body.results[2]).toMatchObject({
+      index: 2,
+      status: "duplicate",
+      existingJobId: manualRes.jobId,
+      existingOrigin: "MANUAL",
+    });
+    expect(body.results[3]).toMatchObject({
+      index: 3,
+      status: "duplicate",
+      existingJobId: priorExternal.id,
+      existingOrigin: "EXTERNAL",
+    });
+
+    // Confirm existing listings & user history remain completely untouched
+    const scrapedAfter = await prisma.jobListing.findUnique({
+      where: { id: scrapedJob.id },
+    });
+    expect(scrapedAfter?.title).toBe("Scraped Platform Engineer");
+    expect(scrapedAfter?.classificationStatus).toBe("COMPLETED");
+
+    const manualAfter = await prisma.jobListing.findUnique({
+      where: { id: manualRes.jobId },
+    });
+    expect(manualAfter?.title).toBe("Manual Staff Engineer (User Edited)");
+    expect(manualAfter?.fullDescription).toBe(
+      "User edited manual description must remain intact.",
+    );
+    expect(manualAfter?.classificationStatus).toBe("COMPLETED");
+
+    const favAfter = await prisma.jobFavorite.findUnique({
+      where: {
+        profileId_jobListingId: { profileId, jobListingId: manualRes.jobId },
+      },
+    });
+    const analysisAfter = await prisma.jobAnalysis.findUnique({
+      where: { id: analysis.id },
+    });
+    const cvAfter = await prisma.cV.findUnique({ where: { id: cv.id } });
+    const appAfter = await prisma.application.findUnique({
+      where: { id: application.id },
+    });
+    expect(favAfter).not.toBeNull();
+    expect(analysisAfter?.justification).toBe("Strong fit analysis");
+    expect(cvAfter?.name).toBe("Tailored Manual CV");
+    expect(appAfter?.stage).toBe("APPLIED");
+
+    const externalAfter = await prisma.jobListing.findUnique({
+      where: { id: priorExternal.id },
+    });
+    expect(externalAfter?.title).toBe("Prior External Job");
+    expect(externalAfter?.classificationStatus).toBe("COMPLETED");
+  });
+
+  it("isolates EXTERNAL and MANUAL listings across users during deduplication", async () => {
+    const userA = await createTestUser("dedup-iso-a");
+    const userB = await createTestUser("dedup-iso-b");
+
+    // User A imports a job
+    mockAuth.mockResolvedValue({
+      user: { id: userA.id, email: userA.email },
+    });
+    const resA = await importJobsRoute(
+      new Request("http://localhost:3100/api/jobs/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          items: [
+            {
+              url: "https://example.com/jobs/private-99",
+              title: "Private Job A",
+              company: "Private Co",
+              description:
+                "Private job imported by User A should not block User B.",
+              sourcePortal: "LinkedIn",
+              externalJobId: "priv-99",
+            },
+          ],
+        }),
+      }),
+    );
+    expect(resA.status).toBe(200);
+    const bodyA = await resA.json();
+    expect(bodyA.summary.imported).toBe(1);
+    const jobAId = bodyA.results[0].jobId as string;
+    jobIds.push(jobAId);
+
+    // User B imports the exact same URL and (sourcePortal, externalJobId)
+    mockAuth.mockResolvedValue({
+      user: { id: userB.id, email: userB.email },
+    });
+    const resB = await importJobsRoute(
+      new Request("http://localhost:3100/api/jobs/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          items: [
+            {
+              url: "https://example.com/jobs/private-99?utm_source=share",
+              title: "Private Job B",
+              company: "Private Co",
+              description:
+                "User B must be able to import the same external job privately.",
+              sourcePortal: "LinkedIn",
+              externalJobId: "priv-99",
+            },
+          ],
+        }),
+      }),
+    );
+    expect(resB.status).toBe(200);
+    const bodyB = await resB.json();
+    expect(bodyB.summary).toEqual({
+      total: 1,
+      imported: 1,
+      duplicate: 0,
+      rejected: 0,
+    });
+    const jobBId = bodyB.results[0].jobId as string;
+    jobIds.push(jobBId);
+    expect(jobBId).not.toBe(jobAId);
+
+    // User B re-importing the same job DOES deduplicate against User B's own EXTERNAL listing
+    const resB2 = await importJobsRoute(
+      new Request("http://localhost:3100/api/jobs/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          items: [
+            {
+              url: "https://example.com/jobs/private-99",
+              description:
+                "Second import by User B should deduplicate against User B's own listing.",
+            },
+          ],
+        }),
+      }),
+    );
+    expect(resB2.status).toBe(200);
+    const bodyB2 = await resB2.json();
+    expect(bodyB2.summary.duplicate).toBe(1);
+    expect(bodyB2.results[0].existingJobId).toBe(jobBId);
+  });
+
+  it("handles P2002 race condition by re-querying existing duplicate match", async () => {
+    const user = await createTestUser("dedup-p2002");
+    const profileId = user.profile!.id;
+
+    // Seed an existing SCRAPED job whose canonicalUrl differs slightly or simulates
+    // a concurrent insert that landed between prefetch and create
+    const existing = await prisma.jobListing.create({
+      data: {
+        origin: "SCRAPED",
+        portalId: "ashby",
+        externalJobId: "ashby-55",
+        url: "https://jobs.ashbyhq.com/acme/55",
+        canonicalUrl: null, // Not matched in initial prefetch
+        title: "Race Condition Job",
+        company: "Acme",
+        fullDescription: "Existing listing",
+        isFullDescriptionFetched: true,
+        classificationStatus: "COMPLETED",
+      },
+    });
+    jobIds.push(existing.id);
+
+    jest
+      .spyOn(prisma.jobListing, "create")
+      .mockImplementationOnce((async () => {
+        // Simulate concurrent writer setting canonicalUrl just before throwing P2002
+        await prisma.jobListing.update({
+          where: { id: existing.id },
+          data: { canonicalUrl: "https://jobs.ashbyhq.com/acme/55" },
+        });
+        throw new Prisma.PrismaClientKnownRequestError(
+          "Unique constraint failed",
+          {
+            code: "P2002",
+            clientVersion: "7.0.0",
+          },
+        );
+      }) as never);
+
+    const result = await importExternalJobs(
+      [
+        {
+          url: "https://jobs.ashbyhq.com/acme/55",
+          description:
+            "Concurrent import should recover cleanly from P2002 and report duplicate.",
+        },
+      ],
+      profileId,
+      "session",
+    );
+
+    expect(result.summary).toEqual({
+      total: 1,
+      imported: 0,
+      duplicate: 1,
+      rejected: 0,
+    });
+    expect(result.results[0]).toMatchObject({
+      index: 0,
+      status: "duplicate",
+      existingJobId: existing.id,
+      existingOrigin: "SCRAPED",
+    });
   });
 });

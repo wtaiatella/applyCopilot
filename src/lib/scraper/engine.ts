@@ -15,6 +15,7 @@ import {
   retentionCutoff,
   isExpiredByPublication,
 } from "@/lib/jobs/effective-date";
+import { canonicalizeJobUrl } from "@/lib/jobs/urlNormalizer";
 import { getRetentionDays } from "@/services/jobCleanupService";
 
 const turndown = new TurndownService({
@@ -523,6 +524,7 @@ export async function runTask(taskId: string) {
           });
         }
         const hasSalaryData = Boolean(item.salaryMin || item.salaryMax);
+        const canonicalUrl = item.url ? canonicalizeJobUrl(item.url) : null;
         // Upsert listing using unique compound constraint (portalId + externalJobId)
         await prisma.jobListing.upsert({
           where: {
@@ -532,12 +534,14 @@ export async function runTask(taskId: string) {
             },
           },
           create: {
+            origin: "SCRAPED",
             portalId: task.portalId,
             externalJobId: item.externalJobId,
             title: item.title,
             company: item.company,
             location: item.location || [],
             url: item.url,
+            canonicalUrl,
             isFullDescriptionFetched: item.isFullDescriptionFetched || false,
             fullDescription: item.fullDescription || null,
             locationType: item.locationType || null,
@@ -551,10 +555,12 @@ export async function runTask(taskId: string) {
             currency: item.currency || null,
           },
           update: {
+            origin: "SCRAPED",
             title: item.title,
             company: item.company,
             location: item.location || [],
             url: item.url,
+            canonicalUrl,
             isFullDescriptionFetched:
               item.isFullDescriptionFetched || undefined,
             fullDescription: item.fullDescription || undefined,

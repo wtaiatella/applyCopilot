@@ -86,6 +86,7 @@ model UserProfile {
   applications    Application[]
   jobFavorites    JobFavorite[]
   jobHidden       JobHidden[]
+  manualJobsCreated JobListing[] @relation("ManualJobsCreated")
   preferences     UserPreferences?
 }
 
@@ -392,7 +393,8 @@ model JobListing {
   title                    String
   company                  String
   location                 String[]  @default([])
-  url                      String
+  url                      String?
+  createdByProfileId       String?
   isFullDescriptionFetched Boolean   @default(false)
   fullDescription          String?   @db.Text
 
@@ -427,6 +429,7 @@ model JobListing {
   updatedAt                DateTime  @updatedAt
 
   // Relations
+  createdByProfile         UserProfile? @relation("ManualJobsCreated", fields: [createdByProfileId], references: [id], onDelete: SetNull)
   analyses                 JobAnalysis[]
   cvs                      CV[]
   applications             Application[]
@@ -434,6 +437,7 @@ model JobListing {
   hiddenBy                 JobHidden[]
 
   @@unique([portalId, externalJobId])
+  @@index([portalId, createdByProfileId])
 }
 
 // Enum for job classification status tracking

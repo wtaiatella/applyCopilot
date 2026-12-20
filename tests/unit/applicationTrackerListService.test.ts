@@ -36,6 +36,7 @@ describe("applicationTrackerListService.getTrackerListRows", () => {
         deepAnalysisDone: false,
         cvStatus: "not_started",
         applicationStage: null,
+        isManual: true,
       },
       {
         jobId: "job-analyzed-only",
@@ -45,6 +46,7 @@ describe("applicationTrackerListService.getTrackerListRows", () => {
         deepAnalysisDone: true,
         cvStatus: "not_started",
         applicationStage: null,
+        isManual: false,
       },
       {
         jobId: "job-drafted",
@@ -54,6 +56,7 @@ describe("applicationTrackerListService.getTrackerListRows", () => {
         deepAnalysisDone: false,
         cvStatus: "draft",
         applicationStage: null,
+        isManual: false,
       },
       {
         jobId: "job-applied",
@@ -63,6 +66,7 @@ describe("applicationTrackerListService.getTrackerListRows", () => {
         deepAnalysisDone: false,
         cvStatus: "applied",
         applicationStage: "OFFER",
+        isManual: false,
       },
     ]);
 
@@ -78,6 +82,7 @@ describe("applicationTrackerListService.getTrackerListRows", () => {
         deepAnalysisDone: false,
         cvStatus: "not_started",
         applicationStage: null,
+        isManual: true,
       },
       {
         jobId: "job-analyzed-only",
@@ -87,6 +92,7 @@ describe("applicationTrackerListService.getTrackerListRows", () => {
         deepAnalysisDone: true,
         cvStatus: "not_started",
         applicationStage: null,
+        isManual: false,
       },
       {
         jobId: "job-drafted",
@@ -96,6 +102,7 @@ describe("applicationTrackerListService.getTrackerListRows", () => {
         deepAnalysisDone: false,
         cvStatus: "draft",
         applicationStage: null,
+        isManual: false,
       },
       {
         jobId: "job-applied",
@@ -105,6 +112,7 @@ describe("applicationTrackerListService.getTrackerListRows", () => {
         deepAnalysisDone: false,
         cvStatus: "applied",
         applicationStage: "OFFER",
+        isManual: false,
       },
     ]);
   });

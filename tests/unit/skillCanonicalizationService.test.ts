@@ -215,6 +215,44 @@ describe("resolveCanonicalSkills", () => {
     expect(result.get("Rust")).toBe("Rust");
   });
 
+  it("ON CONFLICT DO NOTHING (0 affected rows) re-fetches the existing canonical row", async () => {
+    mockSkillEmbeddingFindUnique
+      .mockResolvedValueOnce(null) // step 1 exact lookup miss
+      .mockResolvedValueOnce({
+        skill: "rust",
+        displayName: "Rust",
+      }); // re-fetch after conflict
+    mockSkillAliasFindUnique.mockResolvedValue(null);
+    mockQueryRawUnsafe.mockResolvedValue([]);
+    mockExecuteRaw.mockResolvedValue(0);
+
+    const result = await resolveCanonicalSkills(["rust"], "HARD");
+
+    expect(result.get("rust")).toBe("Rust");
+  });
+
+  it("raw-query P2010 (23505) unique-violation race on insert re-fetches the existing row", async () => {
+    mockSkillEmbeddingFindUnique
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        skill: "rust",
+        displayName: "Rust",
+      });
+    mockSkillAliasFindUnique.mockResolvedValue(null);
+    mockQueryRawUnsafe.mockResolvedValue([]);
+
+    const rawRaceError = Object.create(
+      Prisma.PrismaClientKnownRequestError.prototype,
+    );
+    rawRaceError.code = "P2010";
+    rawRaceError.meta = { code: "23505" };
+    mockExecuteRaw.mockRejectedValue(rawRaceError);
+
+    const result = await resolveCanonicalSkills(["rust"], "HARD");
+
+    expect(result.get("rust")).toBe("Rust");
+  });
+
   it("propagates options.isWorker to generateEmbedding (default false, true when set)", async () => {
     mockSkillEmbeddingFindUnique.mockResolvedValue(null);
     mockSkillAliasFindUnique.mockResolvedValue(null);

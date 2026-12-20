@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { Table, Tag, Typography, Spin, Alert, Empty } from "antd";
-import { Star } from "lucide-react";
+import { Pencil, Star } from "lucide-react";
 import type { TrackerListRow } from "@/types/application";
 import ApplicationDetailModal from "./ApplicationDetailModal";
 
@@ -36,7 +36,15 @@ const applicationStageTag: Record<
  *
  * Rendered by `/application-tracker`'s List/Board toggle (Phase 5, T031).
  */
-export default function TrackerListView() {
+export interface TrackerListViewProps {
+  refreshKey?: number;
+  onEditManualJob?: (jobId: string) => void;
+}
+
+export default function TrackerListView({
+  refreshKey = 0,
+  onEditManualJob,
+}: TrackerListViewProps) {
   const [rows, setRows] = useState<TrackerListRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -76,7 +84,7 @@ export default function TrackerListView() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [refreshKey]);
 
   // Same optimistic toggle pattern as JobCard.tsx's Favorite star (Jobs Matching), reused here
   // so the star is togglable from this list too, not just from Jobs Matching.
@@ -108,6 +116,25 @@ export default function TrackerListView() {
       title: "Job",
       dataIndex: "title",
       key: "title",
+      render: (title: string, record: TrackerListRow) => (
+        <span className="inline-flex items-center gap-2">
+          <span>{title}</span>
+          {record.isManual === true && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onEditManualJob?.(record.jobId);
+              }}
+              aria-label={`Edit ${title}`}
+              title="Edit manual job"
+              className="inline-flex items-center justify-center bg-transparent border-0 p-1 text-slate-400 hover:text-blue-400 cursor-pointer"
+            >
+              <Pencil size={14} />
+            </button>
+          )}
+        </span>
+      ),
     },
     {
       title: "Company",

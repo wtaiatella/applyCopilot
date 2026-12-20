@@ -40,6 +40,7 @@
     "react-dom": "19.2.4",
     "resend": "^6.12.4",
     "turndown": "^7.2.4",
+    "undici": "^8.5.0",
     "winston": "^3.19.0",
     "zod": "^4.4.3"
   },
@@ -65,8 +66,7 @@
     "tailwindcss": "^4",
     "ts-jest": "^29.4.11",
     "tsx": "^4.22.4",
-    "typescript": "^5",
-    "undici": "^8.5.0"
+    "typescript": "^5"
   },
   "prisma": {
     "seed": "npx tsx prisma/seed.ts"

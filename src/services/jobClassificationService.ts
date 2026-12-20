@@ -149,30 +149,44 @@ export async function canonicalizeJobFacts(
 function buildClassificationSystemPrompt(): string {
   return `You are a technical job description analyzer. Your goal is to extract a structured, fact-based summary of a job listing, optimized for deterministic candidate-matching logic.
 
-Return ONLY a raw JSON object with exactly these properties (no markdown, no commentary, no wrapping):
+Return ONLY a strictly valid RFC 8259 JSON object with exactly these properties (no markdown, no // or /* */ comments, no trailing commas, no wrapping):
 {
-  "mustHave": string[],           // required technical skills, languages, frameworks, databases, tools (canonical vocabulary, see below)
-  "niceToHave": string[],         // preferred/bonus technical skills (same vocabulary rules)
-  "softSkills": string[],         // required soft skills (e.g. "communication", "leadership")
+  "mustHave": string[],
+  "niceToHave": string[],
+  "softSkills": string[],
   "seniority": "junior" | "mid" | "senior" | "lead" | "principal" | null,
-  "yearsExperienceMin": number | null,     // minimum years of experience required overall, if stated
+  "yearsExperienceMin": number | null,
   "employmentType": "permanent" | "contract" | "freelance" | null,
   "workMode": "remote" | "hybrid" | "onsite" | null,
-  "isWorldwide": boolean | null,           // true only if the listing explicitly states it is open to candidates worldwide/any country
-  "requiresUsWorkAuth": boolean | null,    // true only if the listing explicitly requires US work authorization / US citizenship / a US-based visa status
-  "providesRelocationVisa": boolean | null,// true only if the listing explicitly offers relocation assistance or visa sponsorship
-  "location": string | null,               // free-text primary location/country, if stated
+  "isWorldwide": boolean | null,
+  "requiresUsWorkAuth": boolean | null,
+  "providesRelocationVisa": boolean | null,
+  "location": string | null,
   "salaryMin": number | null,
   "salaryMax": number | null,
-  "currency": string | null,               // ISO 4217 3-letter code (e.g. "USD", "EUR", "BRL")
-  "salaryPeriod": "HOURLY" | "MONTHLY" | "YEARLY" | null  // the period the published salary amounts refer to
+  "currency": string | null,
+  "salaryPeriod": "HOURLY" | "MONTHLY" | "YEARLY" | null
 }
+
+Field definitions:
+- "mustHave": required technical skills, languages, frameworks, databases, tools (canonical vocabulary, see below)
+- "niceToHave": preferred/bonus technical skills (same vocabulary rules)
+- "softSkills": required soft skills (e.g. "Communication", "Leadership")
+- "yearsExperienceMin": minimum years of experience required overall, if stated
+- "isWorldwide": true only if the listing explicitly states it is open to candidates worldwide/any country
+- "requiresUsWorkAuth": true only if the listing explicitly requires US work authorization / US citizenship / a US-based visa status
+- "providesRelocationVisa": true only if the listing explicitly offers relocation assistance or visa sponsorship
+- "location": free-text primary location/country, if stated
+- "currency": ISO 4217 3-letter code (e.g. "USD", "EUR", "BRL")
+- "salaryPeriod": the period the published salary amounts refer to
 
 Vocabulary normalization rules (apply to every entry in "mustHave", "niceToHave", and "softSkills"):
 1. Use canonical, widely-recognized names for technologies (e.g. "JavaScript" not "JS" or "Javascript"; "PostgreSQL" not "Postgres" or "postgres"; "Node.js" not "NodeJS" or "node").
 2. Deduplicate — never list the same normalized skill twice across "mustHave"/"niceToHave".
-3. One skill per entry — split combined phrases (e.g. "React/Redux" becomes two entries: "React", "Redux").
-4. Prefer the industry-standard capitalization and spelling used in official documentation/branding.
+3. One short, atomic skill per entry (1–3 words, ideally <= 40 characters, strictly <= 100 characters) — NEVER output full sentences, long clauses, or verbatim requirement bullets.
+4. Distill or split long or compound phrases into separate short, generic, comparable tags (e.g. "React/Redux" -> "React", "Redux"; "Strong written and verbal communication with cross-functional teams" -> "Communication", "Cross-functional Collaboration"; "Experience building scalable REST APIs in Node.js" -> "REST APIs", "Node.js").
+5. Prefer the industry-standard capitalization and spelling used in official documentation/branding.
+6. For "employmentType", ONLY use "permanent", "contract", "freelance", or null (map full-time/regular W-2 roles to "permanent").
 
 Worldwide / US-work-authorization / relocation extraction rules:
 - Set "isWorldwide": true ONLY when the listing explicitly states the role is open to candidates anywhere in the world (e.g. "worldwide", "remote from anywhere", "open to any country"). Otherwise null — do not infer from a generic "remote" mention alone.

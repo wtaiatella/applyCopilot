@@ -23,7 +23,11 @@ import {
 
 function makeJsonResponse(
   body: unknown,
-  init: { status?: number; ok?: boolean; headers?: Record<string, string> } = {},
+  init: {
+    status?: number;
+    ok?: boolean;
+    headers?: Record<string, string>;
+  } = {},
 ) {
   const status = init.status ?? 200;
   const ok = init.ok ?? (status >= 200 && status < 300);
@@ -122,7 +126,8 @@ describe("aiClient (LiteLLM Gateway)", () => {
     });
 
     it("selects local-only alias for routes configured in LITELLM_LOCAL_ROUTES", async () => {
-      process.env.LITELLM_LOCAL_ROUTES = "cv.parse.basicData, jobs.classification";
+      process.env.LITELLM_LOCAL_ROUTES =
+        "cv.parse.basicData, jobs.classification";
       fetchMock.mockResolvedValue(
         makeJsonResponse({
           choices: [{ message: { content: "local response" } }],
@@ -131,15 +136,21 @@ describe("aiClient (LiteLLM Gateway)", () => {
 
       // Direct route ID in LITELLM_LOCAL_ROUTES
       await generateText("prompt 1", "jobs.classification");
-      expect(JSON.parse(fetchMock.mock.calls[0][1].body).model).toBe("local-only");
+      expect(JSON.parse(fetchMock.mock.calls[0][1].body).model).toBe(
+        "local-only",
+      );
 
       // Legacy capability "parsing" normalizes to "cv.parse.basicData"
       await generateText("prompt 2", "parsing");
-      expect(JSON.parse(fetchMock.mock.calls[1][1].body).model).toBe("local-only");
+      expect(JSON.parse(fetchMock.mock.calls[1][1].body).model).toBe(
+        "local-only",
+      );
 
       // Route not in LITELLM_LOCAL_ROUTES defaults to "chat-free"
       await generateText("prompt 3", "profile.skillsSuggest");
-      expect(JSON.parse(fetchMock.mock.calls[2][1].body).model).toBe("chat-free");
+      expect(JSON.parse(fetchMock.mock.calls[2][1].body).model).toBe(
+        "chat-free",
+      );
     });
   });
 
@@ -148,7 +159,13 @@ describe("aiClient (LiteLLM Gateway)", () => {
       fetchMock
         .mockResolvedValueOnce(
           makeJsonResponse({
-            choices: [{ message: { content: '```json\n{"name":"Alice","count":2}\n```' } }],
+            choices: [
+              {
+                message: {
+                  content: '```json\n{"name":"Alice","count":2}\n```',
+                },
+              },
+            ],
           }),
         )
         .mockResolvedValueOnce(
@@ -174,9 +191,9 @@ describe("aiClient (LiteLLM Gateway)", () => {
         }),
       );
 
-      await expect(generateJSON("extract", "cv.parse.basicData")).rejects.toThrow(
-        SyntaxError,
-      );
+      await expect(
+        generateJSON("extract", "cv.parse.basicData"),
+      ).rejects.toThrow(SyntaxError);
     });
 
     it("forwards options.temperature (including 0) when provided and omits temperature when undefined", async () => {
@@ -205,7 +222,7 @@ describe("aiClient (LiteLLM Gateway)", () => {
           {
             role: "system",
             content:
-              "System prompt.\nReturn ONLY valid JSON. Do not include markdown wraps or extra commentary.",
+              "System prompt.\nReturn ONLY strictly valid RFC 8259 JSON. Do not include markdown wraps, // or /* */ comments, trailing commas, or extra commentary.",
           },
           { role: "user", content: "extract profile" },
         ],
@@ -245,10 +262,28 @@ describe("aiClient (LiteLLM Gateway)", () => {
         expect(fetchMock).not.toHaveBeenCalled();
       });
 
+      it("throws AIServiceUnavailableError (not AIWorkerBackoffError) for interactive jobs.manualExtract route", async () => {
+        fetchMock.mockResolvedValue(
+          makeJsonResponse({}, { status: 429, ok: false }),
+        );
+
+        let caught: unknown;
+        try {
+          await generateText("extract job", "jobs.manualExtract");
+        } catch (err) {
+          caught = err;
+        }
+
+        expect(caught).toBeInstanceOf(AIServiceUnavailableError);
+        assertSanitizedMessage(caught as Error);
+      });
+
       it.each([429, 500, 502, 503])(
         "maps HTTP %s to sanitized AIServiceUnavailableError",
         async (status) => {
-          fetchMock.mockResolvedValue(makeJsonResponse({}, { status, ok: false }));
+          fetchMock.mockResolvedValue(
+            makeJsonResponse({}, { status, ok: false }),
+          );
 
           let caught: unknown;
           try {
@@ -264,7 +299,9 @@ describe("aiClient (LiteLLM Gateway)", () => {
 
       it("maps network failures to sanitized AIServiceUnavailableError", async () => {
         fetchMock.mockRejectedValue(
-          new TypeError("fetch failed: http://127.0.0.1:4000/v1/chat/completions"),
+          new TypeError(
+            "fetch failed: http://127.0.0.1:4000/v1/chat/completions",
+          ),
         );
 
         let caught: unknown;
@@ -279,7 +316,10 @@ describe("aiClient (LiteLLM Gateway)", () => {
       });
 
       it("maps timeout/AbortError to sanitized AIServiceUnavailableError", async () => {
-        const timeoutErr = new DOMException("The operation timed out.", "TimeoutError");
+        const timeoutErr = new DOMException(
+          "The operation timed out.",
+          "TimeoutError",
+        );
         fetchMock.mockRejectedValue(timeoutErr);
 
         let caught: unknown;
@@ -325,12 +365,16 @@ describe("aiClient (LiteLLM Gateway)", () => {
         }
 
         expect(caught).toBeInstanceOf(AIWorkerBackoffError);
-        expect((caught as AIWorkerBackoffError).exhaustionReason).toBe("MINUTE_QUOTA");
+        expect((caught as AIWorkerBackoffError).exhaustionReason).toBe(
+          "MINUTE_QUOTA",
+        );
         expect((caught as AIWorkerBackoffError).retryAfterSeconds).toBe(120);
       });
 
       it("maps HTTP 429 without Retry-After header to AIWorkerBackoffError with 60s default", async () => {
-        fetchMock.mockResolvedValue(makeJsonResponse({}, { status: 429, ok: false }));
+        fetchMock.mockResolvedValue(
+          makeJsonResponse({}, { status: 429, ok: false }),
+        );
 
         let caught: unknown;
         try {
@@ -340,14 +384,18 @@ describe("aiClient (LiteLLM Gateway)", () => {
         }
 
         expect(caught).toBeInstanceOf(AIWorkerBackoffError);
-        expect((caught as AIWorkerBackoffError).exhaustionReason).toBe("MINUTE_QUOTA");
+        expect((caught as AIWorkerBackoffError).exhaustionReason).toBe(
+          "MINUTE_QUOTA",
+        );
         expect((caught as AIWorkerBackoffError).retryAfterSeconds).toBe(60);
       });
 
       it.each([500, 503])(
         "maps HTTP %s to AIWorkerBackoffError for worker routes",
         async (status) => {
-          fetchMock.mockResolvedValue(makeJsonResponse({}, { status, ok: false }));
+          fetchMock.mockResolvedValue(
+            makeJsonResponse({}, { status, ok: false }),
+          );
 
           await expect(
             generateText("alias", "profile.skillAlias"),
@@ -404,7 +452,9 @@ describe("aiClient (LiteLLM Gateway)", () => {
     });
 
     it("throwGatewayUnavailable throws AIWorkerBackoffError for workers and AIServiceUnavailableError otherwise", () => {
-      expect(() => throwGatewayUnavailable(false)).toThrow(AIServiceUnavailableError);
+      expect(() => throwGatewayUnavailable(false)).toThrow(
+        AIServiceUnavailableError,
+      );
       expect(() => throwGatewayUnavailable(true, "MINUTE_QUOTA", 90)).toThrow(
         AIWorkerBackoffError,
       );

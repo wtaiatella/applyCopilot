@@ -27,12 +27,28 @@ const UNIQUE_VIOLATION_CODE = "P2002";
 
 /**
  * Raw-query failure wrapper code ("P2010" — spectech.md Error Handling Strategy) whose
- * `meta.code` carries the underlying Postgres error code. "22001" is
+ * `meta.code` carries the underlying Postgres error code. "23505" is `unique_violation`
+ * (concurrent `$executeRaw` insert into `SkillEmbedding`), and "22001" is
  * `string_data_right_truncation` ("value too long for type character varying(100)") — a
  * defense-in-depth catch alongside the `SkillKeySchema` pre-check below (item 2, 015 rework).
  */
 const RAW_QUERY_FAILED_CODE = "P2010";
+const UNIQUE_VIOLATION_PG_CODE = "23505";
 const VALUE_TOO_LONG_PG_CODE = "22001";
+
+function isUniqueViolationError(error: unknown): boolean {
+  if (!(error instanceof Prisma.PrismaClientKnownRequestError)) {
+    return false;
+  }
+  if (error.code === UNIQUE_VIOLATION_CODE) {
+    return true;
+  }
+  return (
+    error.code === RAW_QUERY_FAILED_CODE &&
+    (error.meta as { code?: string } | undefined)?.code ===
+      UNIQUE_VIOLATION_PG_CODE
+  );
+}
 
 function isValueTooLongError(error: unknown): boolean {
   return (
@@ -163,17 +179,28 @@ async function insertCanonicalSkill(
   }
 
   try {
-    await prisma.$executeRaw`
+    const affectedRows = await prisma.$executeRaw`
       INSERT INTO "SkillEmbedding" (skill, "displayName", kind, embedding)
       VALUES (${normalized}, ${displayName}, ${kind}::"SkillKind", ${vectorStr}::vector)
+      ON CONFLICT (skill) DO NOTHING
     `;
+    if (affectedRows === 0) {
+      const existing = await prisma.skillEmbedding.findUnique({
+        where: { skill: normalized },
+      });
+      if (existing) {
+        logger.info("exact_hit", {
+          skill: normalized,
+          kind,
+          raceRefetch: true,
+        });
+        return existing.displayName;
+      }
+    }
     logger.info("new_canonical", { skill: normalized, kind });
     return displayName;
   } catch (error) {
-    if (
-      error instanceof Prisma.PrismaClientKnownRequestError &&
-      error.code === UNIQUE_VIOLATION_CODE
-    ) {
+    if (isUniqueViolationError(error)) {
       const existing = await prisma.skillEmbedding.findUnique({
         where: { skill: normalized },
       });
@@ -246,10 +273,7 @@ async function resolveOne(
             data: { alias: normalized, skill: top1.skill },
           });
         } catch (error) {
-          if (
-            error instanceof Prisma.PrismaClientKnownRequestError &&
-            error.code === UNIQUE_VIOLATION_CODE
-          ) {
+          if (isUniqueViolationError(error)) {
             // Race: alias already inserted by a concurrent extraction — safe to ignore.
           } else if (isValueTooLongError(error)) {
             logger.warn("skill_key_too_long", {

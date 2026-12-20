@@ -30,15 +30,32 @@ enum ProficiencyLevel {
 }
 
 model User {
-  id                 String               @id @default(cuid())
-  email              String               @unique
-  password           String
-  role               Role                 @default(USER)
-  createdAt          DateTime             @default(now())
-  profile            UserProfile?
-  sessions           Session[]
+  id                  String               @id @default(cuid())
+  email               String               @unique
+  password            String
+  role                Role                 @default(USER)
+  createdAt           DateTime             @default(now())
+  profile             UserProfile?
+  sessions            Session[]
   passwordResetTokens PasswordResetToken[]
-  aiUsageLogs        AIUsageLog[]
+  aiUsageLogs         AIUsageLog[]
+  apiTokens           ApiToken[]
+}
+
+model ApiToken {
+  id          String    @id @default(cuid())
+  userId      String
+  label       String
+  tokenPrefix String
+  tokenHash   String    @unique
+  expiresAt   DateTime
+  revokedAt   DateTime?
+  lastUsedAt  DateTime?
+  createdAt   DateTime  @default(now())
+
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
 }
 
 model UserProfile {
@@ -428,6 +445,11 @@ model JobListing {
   createdAt                DateTime  @default(now())
   updatedAt                DateTime  @updatedAt
 
+  origin                   JobOrigin @default(SCRAPED)
+  sourcePortalName         String?
+  sourceExternalId         String?
+  canonicalUrl             String?
+
   // Relations
   createdByProfile         UserProfile? @relation("ManualJobsCreated", fields: [createdByProfileId], references: [id], onDelete: SetNull)
   analyses                 JobAnalysis[]
@@ -438,6 +460,16 @@ model JobListing {
 
   @@unique([portalId, externalJobId])
   @@index([portalId, createdByProfileId])
+  @@index([origin, createdByProfileId])
+  @@index([canonicalUrl])
+  @@index([sourcePortalName, sourceExternalId])
+}
+
+// Enum for job listing origin
+enum JobOrigin {
+  SCRAPED
+  MANUAL
+  EXTERNAL
 }
 
 // Enum for job classification status tracking

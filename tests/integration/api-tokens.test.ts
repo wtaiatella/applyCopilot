@@ -286,4 +286,49 @@ describe("Personal API Tokens Lifecycle & Auth Resolution (APC-59, T013)", () =>
       ),
     ).toBeNull();
   });
+
+  it("enforces 20/15m sliding-window rate limit (429) on POST /api/tokens and DELETE /api/tokens/[id] (T035)", async () => {
+    const user = await createTestUser("token-ratelimit");
+    mockAuth.mockResolvedValue({ user: { id: user.id } });
+
+    // Exhaust 20 POST /api/tokens requests (invalid payload -> 400 after rate-limit check)
+    for (let i = 0; i < 20; i++) {
+      const res = await createTokenRoute(
+        new Request("http://localhost:3100/api/tokens", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ label: "" }),
+        }),
+      );
+      expect(res.status).toBe(400);
+    }
+
+    const postRateLimited = await createTokenRoute(
+      new Request("http://localhost:3100/api/tokens", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ label: "" }),
+      }),
+    );
+    expect(postRateLimited.status).toBe(429);
+
+    // Exhaust 20 DELETE /api/tokens/[id] requests (nonexistent id -> 404 after rate-limit check)
+    for (let i = 0; i < 20; i++) {
+      const res = await revokeTokenRoute(
+        new Request("http://localhost:3100/api/tokens/nonexistent", {
+          method: "DELETE",
+        }),
+        { params: Promise.resolve({ id: "nonexistent" }) },
+      );
+      expect(res.status).toBe(404);
+    }
+
+    const deleteRateLimited = await revokeTokenRoute(
+      new Request("http://localhost:3100/api/tokens/nonexistent", {
+        method: "DELETE",
+      }),
+      { params: Promise.resolve({ id: "nonexistent" }) },
+    );
+    expect(deleteRateLimited.status).toBe(429);
+  });
 });

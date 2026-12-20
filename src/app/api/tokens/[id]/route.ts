@@ -1,7 +1,11 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth/auth";
+import { checkRateLimit } from "@/lib/auth/rateLimit";
 import { logger } from "@/lib/logging/logger";
 import { revokeApiToken } from "@/services/apiTokenService";
+
+const TOKEN_REVOKE_RATE_LIMIT = 20;
+const TOKEN_REVOKE_WINDOW_MS = 15 * 60 * 1000;
 
 interface Params {
   params: Promise<{ id: string }>;
@@ -16,6 +20,15 @@ export async function DELETE(_req: Request, props: Params) {
     const session = await auth();
     if (!session?.user?.id) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+
+    const rateLimit = checkRateLimit(
+      `tokens:revoke:${session.user.id}`,
+      TOKEN_REVOKE_RATE_LIMIT,
+      TOKEN_REVOKE_WINDOW_MS,
+    );
+    if (!rateLimit.allowed) {
+      return NextResponse.json({ error: "Too many requests" }, { status: 429 });
     }
 
     const { id } = await props.params;

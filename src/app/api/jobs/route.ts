@@ -399,7 +399,9 @@ export async function GET(request: Request) {
       postedAt: job.postedAt,
       createdAt: job.createdAt,
       classificationStatus: job.classificationStatus,
-      classificationError: job.classificationError,
+      classificationError: job.classificationError
+        ? "Job classification failed. Please try again later."
+        : null,
       isFullDescriptionFetched: job.isFullDescriptionFetched,
       fullDescription: job.fullDescription,
       matchScore: job.matchScore,

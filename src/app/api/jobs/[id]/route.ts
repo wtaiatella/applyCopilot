@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth/auth";
 import { prisma } from "@/lib/db/prisma";
-import { isJobAccessibleToProfile } from "@/lib/jobs/jobAccess";
+import {
+  isJobAccessibleToProfile,
+  logExternalJobAccessDenied,
+} from "@/lib/jobs/jobAccess";
 import { logger } from "@/lib/logging/logger";
 
 interface Params {
@@ -73,6 +76,7 @@ export async function GET(_req: Request, props: Params) {
         profile?.id,
       )
     ) {
+      logExternalJobAccessDenied(profile?.id, id, effectiveOrigin);
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 

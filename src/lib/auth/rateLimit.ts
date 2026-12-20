@@ -4,16 +4,22 @@ export interface RateLimitResult {
   resetAt: number;
 }
 
-const MAX_TRACKED_KEYS = 10_000;
-const requestWindows = new Map<string, number[]>();
+interface RateLimitEntry {
+  timestamps: number[];
+  windowMs: number;
+}
 
-function pruneStaleKeys(cutoffMs: number): void {
-  for (const [key, timestamps] of requestWindows.entries()) {
-    const active = timestamps.filter((ts) => ts > cutoffMs);
+export const MAX_TRACKED_KEYS = 10_000;
+const requestWindows = new Map<string, RateLimitEntry>();
+
+function pruneStaleKeys(nowMs: number): void {
+  for (const [key, entry] of requestWindows.entries()) {
+    const cutoffMs = nowMs - entry.windowMs;
+    const active = entry.timestamps.filter((ts) => ts > cutoffMs);
     if (active.length === 0) {
       requestWindows.delete(key);
-    } else if (active.length !== timestamps.length) {
-      requestWindows.set(key, active);
+    } else if (active.length !== entry.timestamps.length) {
+      requestWindows.set(key, { timestamps: active, windowMs: entry.windowMs });
     }
   }
 }
@@ -27,17 +33,21 @@ export function checkRateLimit(
   windowMs: number,
   nowMs: number = Date.now(),
 ): RateLimitResult {
-  const windowStart = nowMs - windowMs;
-
-  if (requestWindows.size > MAX_TRACKED_KEYS) {
-    pruneStaleKeys(windowStart);
+  if (!Number.isFinite(limit) || limit <= 0) {
+    return {
+      allowed: false,
+      remaining: 0,
+      resetAt: nowMs + Math.max(0, windowMs),
+    };
   }
 
-  const existing = requestWindows.get(key) ?? [];
+  const windowStart = nowMs - windowMs;
+  const existingEntry = requestWindows.get(key);
+  const existing = existingEntry?.timestamps ?? [];
   const active = existing.filter((ts) => ts > windowStart);
 
   if (active.length >= limit) {
-    requestWindows.set(key, active);
+    requestWindows.set(key, { timestamps: active, windowMs });
     return {
       allowed: false,
       remaining: 0,
@@ -45,8 +55,17 @@ export function checkRateLimit(
     };
   }
 
+  if (!existingEntry && requestWindows.size >= MAX_TRACKED_KEYS) {
+    pruneStaleKeys(nowMs);
+    while (requestWindows.size >= MAX_TRACKED_KEYS) {
+      const oldestKey = requestWindows.keys().next().value;
+      if (oldestKey === undefined) break;
+      requestWindows.delete(oldestKey);
+    }
+  }
+
   active.push(nowMs);
-  requestWindows.set(key, active);
+  requestWindows.set(key, { timestamps: active, windowMs });
 
   return {
     allowed: true,

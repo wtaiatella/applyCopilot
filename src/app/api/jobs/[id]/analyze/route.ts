@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth/auth";
 import { prisma } from "@/lib/db/prisma";
-import { isJobAccessibleToProfile } from "@/lib/jobs/jobAccess";
+import {
+  isJobAccessibleToProfile,
+  logExternalJobAccessDenied,
+} from "@/lib/jobs/jobAccess";
 import { runDeepAnalysis } from "@/services/deepAnalysisService";
 import { logger } from "@/lib/logging/logger";
 
@@ -38,10 +41,12 @@ export async function GET(
       if (job.origin === "SCRAPED") {
         return NextResponse.json({ cached: false });
       }
+      logExternalJobAccessDenied(null, jobId, job.origin);
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
     if (!isJobAccessibleToProfile(job, profile.id)) {
+      logExternalJobAccessDenied(profile.id, jobId, job.origin);
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
@@ -123,6 +128,7 @@ export async function POST(
     }
 
     if (!isJobAccessibleToProfile(job, profile.id)) {
+      logExternalJobAccessDenied(profile.id, job.id, job.origin);
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 

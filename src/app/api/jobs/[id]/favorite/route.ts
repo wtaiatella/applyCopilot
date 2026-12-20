@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/lib/auth/auth";
 import { prisma } from "@/lib/db/prisma";
-import { isJobAccessibleToProfile } from "@/lib/jobs/jobAccess";
+import {
+  isJobAccessibleToProfile,
+  logExternalJobAccessDenied,
+} from "@/lib/jobs/jobAccess";
 import { logger } from "@/lib/logging/logger";
 import { FavoriteSchema } from "@/lib/validation/applicationSchemas";
 
@@ -67,6 +70,7 @@ export async function PUT(req: Request, props: Params) {
     }
 
     if (!isJobAccessibleToProfile(job, profile.id)) {
+      logExternalJobAccessDenied(profile.id, jobListingId, job.origin);
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 

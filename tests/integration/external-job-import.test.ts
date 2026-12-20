@@ -6,6 +6,8 @@ import { Prisma } from "@prisma/client";
 import { assertSafeTestDb } from "./helpers/assert-safe-test-db";
 import { prisma, pool } from "@/lib/db/prisma";
 import { auth } from "@/lib/auth/auth";
+import { resetRateLimiter } from "@/lib/auth/rateLimit";
+import { logger } from "@/lib/logging/logger";
 import { createApiToken, revokeApiToken } from "@/services/apiTokenService";
 import { createManualJob, updateManualJob } from "@/services/manualJobService";
 import { importExternalJobs } from "@/services/externalJobImportService";
@@ -42,6 +44,7 @@ describe("External Job Import Endpoint (APC-59, T017)", () => {
 
   afterEach(async () => {
     jest.clearAllMocks();
+    resetRateLimiter();
     await safeCleanup("external-job-import.test.ts afterEach", async () => {
       if (userIds.length > 0) {
         await prisma.user.deleteMany({ where: { id: { in: userIds } } });
@@ -1081,6 +1084,7 @@ describe("Private EXTERNAL Job Visibility, Origin/Status DTO & No Auto-Favorite 
 
   afterEach(async () => {
     jest.clearAllMocks();
+    resetRateLimiter();
     await safeCleanup(
       "external-job-import.test.ts T029 afterEach",
       async () => {
@@ -1244,7 +1248,7 @@ describe("Private EXTERNAL Job Visibility, Origin/Status DTO & No Auto-Favorite 
       origin: "EXTERNAL",
       sourcePortalName: "Indeed",
       classificationStatus: "FAILED",
-      classificationError: "LLM gateway timeout",
+      classificationError: "Job classification failed. Please try again later.",
       favorite: false,
     });
     expect(byIdA.get(scrapedJob.id)).toMatchObject({
@@ -1593,5 +1597,120 @@ describe("Private EXTERNAL Job Visibility, Origin/Status DTO & No Auto-Favorite 
     expect(analysisAfter).not.toBeNull();
     expect(cvAfter).not.toBeNull();
     expect(appAfter).not.toBeNull();
+  });
+
+  it("enforces per-user (30/1m) and failed-auth per-IP (60/15m) rate limits, streaming 413, and external_job_access_denied audit log (T035)", async () => {
+    const userA = await createTestUser("ratelimit-a");
+    const userB = await createTestUser("ratelimit-b");
+
+    // 1. Per-user 30/1m rate limit on POST /api/jobs/import
+    mockAuth.mockResolvedValue({ user: { id: userA.id } });
+    for (let i = 0; i < 30; i++) {
+      const res = await importJobsRoute(
+        new Request("http://localhost:3100/api/jobs/import", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          // Empty items fails Zod validation (400) after passing auth & user rate limit
+          body: JSON.stringify({ items: [] }),
+        }),
+      );
+      expect(res.status).toBe(400);
+    }
+
+    const overLimitRes = await importJobsRoute(
+      new Request("http://localhost:3100/api/jobs/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: [] }),
+      }),
+    );
+    expect(overLimitRes.status).toBe(429);
+
+    // 2. Failed-auth 60/15m per-IP rate limit on POST /api/jobs/import
+    mockAuth.mockResolvedValue(null);
+    for (let i = 0; i < 60; i++) {
+      const res = await importJobsRoute(
+        new Request("http://localhost:3100/api/jobs/import", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-forwarded-for": "203.0.113.42",
+          },
+          body: JSON.stringify({ items: [] }),
+        }),
+      );
+      expect(res.status).toBe(401);
+    }
+
+    const blockedIpRes = await importJobsRoute(
+      new Request("http://localhost:3100/api/jobs/import", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-forwarded-for": "203.0.113.42",
+        },
+        body: JSON.stringify({ items: [] }),
+      }),
+    );
+    expect(blockedIpRes.status).toBe(429);
+
+    // 3. Streaming 413 when Content-Length header is omitted
+    mockAuth.mockResolvedValue({ user: { id: userB.id } });
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        const chunk = new Uint8Array(600 * 1024).fill(97); // 'a'
+        for (let i = 0; i < 4; i++) {
+          controller.enqueue(chunk); // 2.4 MB total > MAX_IMPORT_BODY_BYTES
+        }
+        controller.close();
+      },
+    });
+    const streamRes = await importJobsRoute(
+      new Request("http://localhost:3100/api/jobs/import", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: stream,
+        duplex: "half",
+      } as RequestInit),
+    );
+    expect(streamRes.status).toBe(413);
+
+    // 4. external_job_access_denied structured Winston audit log on 403 denial
+    const imported = await importExternalJobs(
+      [
+        {
+          sourcePortal: "LinkedIn",
+          externalJobId: `audit-ext-${Date.now()}`,
+          title: "Private Audit Job",
+          company: "AuditCo",
+          url: "https://www.linkedin.com/jobs/view/audit-123",
+          description:
+            "Audit description for private external job listing access control verification.",
+        },
+      ],
+      userA.profile!.id,
+      "api_token",
+    );
+    const outcome = imported.results[0];
+    expect(outcome.status).toBe("imported");
+    if (outcome.status !== "imported") {
+      throw new Error("Expected imported outcome");
+    }
+    const jobId = outcome.jobId;
+    jobIds.push(jobId);
+
+    const warnSpy = jest.spyOn(logger, "warn");
+    mockAuth.mockResolvedValue({ user: { id: userB.id } });
+    const deniedRes = await getJobByIdRoute(
+      new Request(`http://localhost:3100/api/jobs/${jobId}`),
+      { params: Promise.resolve({ id: jobId }) },
+    );
+    expect(deniedRes.status).toBe(403);
+    expect(warnSpy).toHaveBeenCalledWith("external_job_access_denied", {
+      profileId: userB.profile!.id,
+      jobId,
+      origin: "EXTERNAL",
+    });
+    warnSpy.mockRestore();
   });
 });

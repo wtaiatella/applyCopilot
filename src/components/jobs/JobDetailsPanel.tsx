@@ -205,7 +205,7 @@ export default function JobDetailsPanel({
               </Button>
               {job.url && /^https?:\/\//i.test(job.url.trim()) && (
                 <a
-                  href={job.url}
+                  href={job.url.trim()}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="text-xs text-blue-400 hover:text-blue-300 hover:underline mt-2"

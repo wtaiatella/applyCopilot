@@ -1,8 +1,24 @@
 import type { JobOrigin } from "@prisma/client";
+import { logger } from "@/lib/logging/logger";
 
 export interface JobAccessTarget {
   origin: JobOrigin | string;
   createdByProfileId: string | null;
+}
+
+/**
+ * Logs a structured audit event whenever a user is denied access to a private job listing.
+ */
+export function logExternalJobAccessDenied(
+  profileId: string | null | undefined,
+  jobId: string,
+  origin: JobOrigin | string,
+): void {
+  logger.warn("external_job_access_denied", {
+    profileId: profileId ?? null,
+    jobId,
+    origin,
+  });
 }
 
 /**

@@ -628,9 +628,9 @@ export async function runTask(taskId: string) {
         JSON.stringify(deepResult, null, 2),
       );
 
-      // Save description Markdown and set completed flag on JobListing
+      // Save description Markdown and set completed flag on SCRAPED JobListing rows only
       await prisma.jobListing.updateMany({
-        where: { url: jobUrl },
+        where: { url: jobUrl, origin: "SCRAPED" },
         data: {
           fullDescription: deepResult.fullDescription,
           isFullDescriptionFetched: true,
